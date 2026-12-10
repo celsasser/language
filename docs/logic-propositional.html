@@ -6,7 +6,7 @@
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
-<meta name="dcterms.date" content="2026-11-17">
+<meta name="dcterms.date" content="2026-12-01">
 
 <title>Propositional Logic – Computer Language Notebook</title>
 <style>
@@ -81,7 +81,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="site_libs/quarto-html/quarto-syntax-highlighting-15634bcf2e68342d4ad2dfa704d543f6.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-3a2cfe5aac073c53854a930447b9ab47.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-7115f204d9ec666959ca90a53cd884f9.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "sidebar",
   "copy-button": false,
@@ -541,7 +541,7 @@ window.Quarto = {
     <div>
     <div class="quarto-title-meta-heading">Published</div>
     <div class="quarto-title-meta-contents">
-      <p class="date">November 17, 2026</p>
+      <p class="date">December 1, 2026</p>
     </div>
   </div>
   
@@ -816,7 +816,7 @@ v(\varphi \leftrightarrow \psi) &amp;= T \text{ iff } v(\varphi) = v(\psi)
 <section id="an-interpreter-in-python" class="level3">
 <h3 class="anchored" data-anchor-id="an-interpreter-in-python">An Interpreter in Python</h3>
 <p>To make that concrete, here is the whole language implemented in Python. Each grammar production becomes a class, and each semantic clause becomes an <code>evaluate</code> method. Python’s operator overloading lets us write <code>p &amp; q</code> instead of <code>And(p, q)</code>.</p>
-<div id="71708020" class="cell" data-execution_count="1">
+<div id="471b0e7c" class="cell" data-execution_count="1">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> functools <span class="im">import</span> <span class="bu">reduce</span></span>
@@ -985,7 +985,7 @@ v(\varphi \leftrightarrow \psi) &amp;= T \text{ iff } v(\varphi) = v(\psi)
 </details>
 </div>
 <p>That is a complete implementation of the language’s syntax and semantics, plus the semantic tests (satisfiability, validity, equivalence, entailment) defined in the next few sections. Here are the basic connectives:</p>
-<div id="cb15b249" class="cell" data-execution_count="2">
+<div id="0aad77e7" class="cell" data-execution_count="2">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb3"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a>TruthTable(<span class="op">~</span>p, p <span class="op">&amp;</span> q, p <span class="op">|</span> q, p <span class="op">^</span> q, p <span class="op">&gt;&gt;</span> q, p.iff(q)).show()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
@@ -1012,7 +1012,7 @@ F │ F │ T  │    F    │    F    │    F    │    T    │    T   </code
 <p>Python’s <code>&gt;&gt;</code> binds <em>tighter</em> than <code>&amp;</code>, <code>^</code>, and <code>|</code>, which is the opposite of the logical convention for <span class="math inline">\(\to\)</span>. So <code>p &amp; q &gt;&gt; r</code> builds <span class="math inline">\(p \land (q \to r)\)</span>, not <span class="math inline">\((p \land q) \to r\)</span>. Overloading lets you reuse an operator’s spelling, never its precedence. C++ has the same constraint, which is why every C++ DSL built on operator overloading (Boost.Spirit, expression templates, stream insertion) has a precedence wart somewhere. Parenthesize generously.</p>
 </div>
 </div>
-<div id="a537e6a7" class="cell" data-execution_count="3">
+<div id="17fce3a7" class="cell" data-execution_count="3">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb5"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(p <span class="op">&amp;</span> q <span class="op">&gt;&gt;</span> r)</span>
@@ -1064,7 +1064,7 @@ F │ F │ T  │    F    │    F    │    F    │    T    │    T   </code
 </tbody>
 </table>
 <p>A formula is <strong>satisfiable</strong> if it is not a contradiction: at least one valuation makes it true. Satisfiability and validity are duals: <span class="math inline">\(\varphi\)</span> is a tautology exactly when <span class="math inline">\(\lnot\varphi\)</span> is unsatisfiable. That duality is how SAT solvers prove theorems; they look for a counterexample to the negation and report success when they fail to find one.</p>
-<div id="24d4e7ca" class="cell" data-execution_count="4">
+<div id="8fbec3cf" class="cell" data-execution_count="4">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> formula <span class="kw">in</span> [p <span class="op">|</span> <span class="op">~</span>p, p <span class="op">&amp;</span> <span class="op">~</span>p, p <span class="op">&gt;&gt;</span> q]:</span>
@@ -1080,7 +1080,7 @@ F │ F │ T  │    F    │    F    │    F    │    T    │    T   </code
 <section id="logical-consequence" class="level3">
 <h3 class="anchored" data-anchor-id="logical-consequence">Logical Consequence</h3>
 <p>The central relation of logic is <strong>semantic entailment</strong>. A set of premises <span class="math inline">\(\Gamma\)</span> entails a conclusion <span class="math inline">\(\varphi\)</span>, written <span class="math inline">\(\Gamma \models \varphi\)</span>, when every valuation that makes all the premises true also makes <span class="math inline">\(\varphi\)</span> true. Equivalently, <span class="math inline">\(\Gamma \models \varphi\)</span> exactly when <span class="math inline">\((\gamma_1 \land \cdots \land \gamma_n) \to \varphi\)</span> is a tautology, which is how <code>entails</code> is implemented above.</p>
-<div id="160ec025" class="cell" data-execution_count="5">
+<div id="efb7a511" class="cell" data-execution_count="5">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb9"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="bu">print</span>(<span class="st">"{p → q, p} ⊨ q :"</span>, entails([p <span class="op">&gt;&gt;</span> q, p], q))</span>
@@ -1191,7 +1191,7 @@ F │ F │ T  │    F    │    F    │    F    │    T    │    T   </code
 </tr>
 </tbody>
 </table>
-<div id="3eec12b9" class="cell" data-execution_count="6">
+<div id="b82be157" class="cell" data-execution_count="6">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb11"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> name, formula <span class="kw">in</span> [(<span class="st">"contrapositive"</span>, <span class="op">~</span>q <span class="op">&gt;&gt;</span> <span class="op">~</span>p), (<span class="st">"converse"</span>, q <span class="op">&gt;&gt;</span> p), (<span class="st">"inverse"</span>, <span class="op">~</span>p <span class="op">&gt;&gt;</span> <span class="op">~</span>q)]:</span>
@@ -1330,7 +1330,7 @@ inverse         equivalent to p → q: False</code></pre>
 </table>
 <p>The table has a striking symmetry. Swap <span class="math inline">\(\land\)</span> with <span class="math inline">\(\lor\)</span> and <span class="math inline">\(\top\)</span> with <span class="math inline">\(\bot\)</span> in any law and you get another law. This is the <strong>duality principle</strong>, and it is why the two columns mirror each other. Shannon exploited it directly; see <a href="#logic-in-hardware">Logic in Hardware</a>.</p>
 <p>The interpreter confirms all of these mechanically:</p>
-<div id="adaf1268" class="cell" data-execution_count="7">
+<div id="c494aa2a" class="cell" data-execution_count="7">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>laws <span class="op">=</span> {</span>
@@ -1529,7 +1529,7 @@ XOR             True</code></pre>
 \lnot p \equiv p \uparrow p \qquad\qquad p \land q \equiv (p \uparrow q) \uparrow (p \uparrow q)
 \]</span></p>
 <p>where <span class="math inline">\(\uparrow\)</span> is NAND. Since <span class="math inline">\(\{\lnot, \land\}\)</span> is complete, so is <span class="math inline">\(\{\uparrow\}\)</span>. NOR works by the dual argument. They are the only two binary connectives with this property.</p>
-<div id="de3d033a" class="cell" data-execution_count="8">
+<div id="d2b0bda7" class="cell" data-execution_count="8">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb17"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> Nand(Binary):</span>
@@ -1909,7 +1909,7 @@ p ∨ q : True</code></pre>
 </tbody>
 </table>
 <p>The NOT unit is worth a second look: with threshold 0 it fires spontaneously, and the only thing that stops it is the inhibitory input. Here is the 1943 model in code:</p>
-<div id="1d5394f1" class="cell" data-execution_count="9">
+<div id="0dc4cea6" class="cell" data-execution_count="9">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb21"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> ThresholdUnit:</span>
@@ -1958,7 +1958,7 @@ p ∨ q : True</code></pre>
 <section id="why-xor-needs-a-network" class="level3">
 <h3 class="anchored" data-anchor-id="why-xor-needs-a-network">Why XOR Needs a Network</h3>
 <p>No single unit computes XOR. The argument is short. If either input is inhibitory, then turning on that input alone silences the unit, but XOR must fire on a single active input. So both inputs are excitatory, and the unit fires when the count reaches the threshold. XOR must fire on a count of 1 and stay silent on a count of 2, and a threshold cannot do that: anything reaching 1 also reaches 2. A brute-force search over every configuration confirms it:</p>
-<div id="9dd3f96a" class="cell" data-execution_count="10">
+<div id="242bb707" class="cell" data-execution_count="10">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb23"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> xor(inputs: <span class="bu">dict</span>[<span class="bu">str</span>, <span class="bu">bool</span>]) <span class="op">-&gt;</span> <span class="bu">bool</span>:</span>
@@ -1990,7 +1990,7 @@ p ∨ q : True</code></pre>
 </div>
 </div>
 <p>Two layers solve it, using the equivalence <span class="math inline">\(p \oplus q \equiv (p \land \lnot q) \lor (\lnot p \land q)\)</span>:</p>
-<div id="6fe5efe6" class="cell" data-execution_count="11">
+<div id="6103d86b" class="cell" data-execution_count="11">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb25"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> TwoLayerNetwork:</span>
@@ -2044,7 +2044,7 @@ p ∨ q : True</code></pre>
 <li><strong>Branching</strong>: when propagation stalls, pick an unassigned atom, try it true, and backtrack to false if that leads to an empty clause.</li>
 </ul>
 <p>Clauses use the DIMACS convention: atoms are positive integers and <span class="math inline">\(\lnot x\)</span> is <span class="math inline">\(-x\)</span>.</p>
-<div id="eb3d1fb4" class="cell" data-execution_count="12">
+<div id="0c5e8b6d" class="cell" data-execution_count="12">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb27"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a>Clause <span class="op">=</span> <span class="bu">frozenset</span>[<span class="bu">int</span>]</span>
@@ -2099,7 +2099,7 @@ p ∨ q : True</code></pre>
 <section id="an-example-dependency-resolution" class="level3">
 <h3 class="anchored" data-anchor-id="an-example-dependency-resolution">An Example: Dependency Resolution</h3>
 <p>SAT solvers are hiding inside tools you use. openSUSE’s <code>libsolv</code> (behind <code>zypper</code> and Fedora’s <code>dnf</code>), <code>conda</code>, and Eclipse’s plugin manager all resolve package dependencies by translating them into CNF. Here is a toy version. An app needs a logging library, which comes in versions 1 and 2. Version 2 needs a newer runtime; version 1 conflicts with a TLS library the app also needs.</p>
-<div id="a0688bc9" class="cell" data-execution_count="13">
+<div id="9f5087fb" class="cell" data-execution_count="13">
 <details open="" class="code-fold">
 <summary>Code</summary>
 <div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb28"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> PackageProblem:</span>

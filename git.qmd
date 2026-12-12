@@ -1,14 +1,18 @@
 ---
-title: "Git Reference Manual"
-subtitle: "Advanced Workflow Tutorial & Cheat Sheet"
+title: "Git"
+subtitle: "A content-addressable filesystem with version control on top"
 ---
 
 ## Overview
 ![](images/git-00.svg){fig-alt="Git logo" width=2.25in style="float: left; padding: 0 1em"}
 
-The name "Git" was coined by its creator, Linus Torvalds, "I'm an egotistical bastard, and I name all my projects after myself. First 'Linux', now 'git'". In British English slang, a "git" is an unpleasant, silly, or incompetent person.
+<br/>**Git** is a distributed version control system: a tool that records the history of a set of files, lets many people change them in parallel, and reconciles those changes afterward. That is the job description of every version control system since the 1970s. What makes Git different is the design underneath it. Git is not a database of changes; it is a database of *snapshots*, each identified by a cryptographic hash of its own content, linked into a graph by parent pointers. Branches, tags, merges, and rebases are all just operations on that graph. Once the graph is clear, commands that seem arbitrary (why does `reset` have three modes? why does a rebase change hashes? why can't `git clean` be undone?) turn out to follow directly from it.
 
-This document bridges the gap between surface-level Git usage and a deeper understanding of Git's internal models. It serves as both an immediate command reference and an explanatory guide for complex operations including history tracking, branch synchronization, interactive rebasing, and submodule management.
+The name "Git" was coined by its creator, Linus Torvalds, "I'm an egotistical bastard, and I name all my projects after myself. First 'Linux', now 'git'". In British English slang, a "git" is an unpleasant, silly, or incompetent person. The project's first commit described it, with similar modesty, as "the information manager from hell."
+
+::: {style="clear: both"}
+
+:::
 
 ::: {.explanation data-label="Peanut Butter in my Chocolate?"}
 "What is Git doing in a notebook on languages? Hello? Is this thing on??" Frankly, I needed a place to park it and this notebook made sense in my mind:
@@ -19,85 +23,301 @@ This document bridges the gap between surface-level Git usage and a deeper under
 4. I use Git like a gorilla, but I'm hoping I can expand my horizons with this document.
 :::
 
-An introductory section focused on Git's internal storage model is a great addition. Understanding how Git structures data under the hood makes commands like `checkout`, `reset`, and `submodules` feel much less abstract.
+This chapter is organized from the inside out. It starts with why Git exists and what it replaced, then opens up the `.git` directory to show the object model everything else is built on. From there it climbs from the everyday (staging and committing) through branching, merging, and collaboration with remotes, and finishes with the tools for investigating history, undoing mistakes, and recovering from the ones that seemed unrecoverable.
 
-Here is a section you can drop directly into the top of your markdown file, right under the main title.
+### A Short History
+Version control is older than most programming languages in this notebook. Each generation fixed the most painful limitation of the one before it, and Git's design makes the most sense read as a reaction to that lineage.
 
-## The Anatomy of a Git Repository
+| Year | System | What it contributed |
+|:----:|:-------|:--------------------|
+| 1972 | SCCS | Marc Rochkind's Source Code Control System at Bell Labs. Version history for a single file, stored as interleaved deltas. |
+| 1982 | RCS | Walter Tichy's Revision Control System. Still one file at a time, with exclusive locks: check a file out and nobody else may edit it. |
+| 1990 | CVS | The Concurrent Versions System (scripts over RCS from 1986, rewritten in C by 1990). Multiple files, a central server, and no locking: developers edit concurrently and merge on commit. |
+| 2000 | Subversion | "CVS done right." Atomic multi-file commits, versioned directories, and renames, but the same centralized model. |
+| 2002 | BitKeeper | Larry McVoy's proprietary distributed system. The Linux kernel adopts it under a free-of-charge license for open source projects. |
+| 2005 | Git | BitMover withdraws the free license in April. Torvalds starts Git within days; it is hosting its own source in under a week and manages the kernel's 2.6.12 release by June. |
+| 2005 | Mercurial | Matt Mackall starts a distributed system for the same reason, the same month. The two would compete for years. |
+| 2005 | Git 1.0 | Junio Hamano takes over maintenance in July (he still maintains it today); 1.0 ships in December. |
+| 2008 | GitHub | Hosting, pull requests, and a social layer turn Git from the kernel's tool into everyone's tool. |
+| 2017 | SHAttered | The first practical SHA-1 collision. Git hardens its hashing with collision detection and begins planning a move to SHA-256. |
+| 2020 | Git 2.29 | Experimental support for SHA-256 object names. |
+
+By the mid-2010s Subversion's share had collapsed and Mercurial was a niche, so that the box author's claim above is very nearly literal: for practical purposes, version control *is* Git.
+
+### The Problem
 ::: {.subheading}
-The Three Trees and the Object Database
+Centralization, and a project that outgrew it
 :::
 
-To understand how Git tracks changes, you must look past your visible project files. Git manages your project using three internal conceptual areas (often called the **Three Trees**) backed by a simple key-value object database inside the hidden `.git` folder.
+CVS and Subversion are *centralized*. There is one repository on one server, and every developer holds only a working copy of a single revision. Every operation that touches history (viewing a log, diffing against last week, committing, branching) is a network round trip to that server. This has consequences that go well beyond speed.
+
+- **Committing is publishing.** There is no private history. A commit goes straight to the shared server, so developers hold back work until it is finished and polished, and large unreviewed changes land in one lump.
+- **Branching is expensive, and merging is feared.** In Subversion a branch is a copy of a directory tree on the server, and until version 1.5 (2008) Subversion did not record which changes had already been merged. Merging a long-lived branch was a manual, error-prone event, so teams avoided branches, so changes collided on the trunk instead.
+- **The server is a single point of failure and of authority.** If it goes down, nobody can commit. If it is corrupted, history is gone. And whoever controls it controls who may write.
+
+The Linux kernel had a workflow none of this fit. Thousands of contributors, a hierarchy of maintainers who each pull from people they trust, and patches arriving by email at a rate of thousands per release. Before 2002 Torvalds managed it with tarballs and patches, explicitly refusing to use CVS. BitKeeper solved the problem by being distributed, and for three years the kernel ran on it. When the license was withdrawn, there was no free tool that was both distributed and fast enough, so Torvalds wrote one.
+
+### The Solution
+::: {.subheading}
+Design decisions, made by doing the opposite of CVS
+:::
+
+Torvalds has described his guiding principle as "take CVS as an example of what not to do; if in doubt, make the exact opposite decision." The decisions below are what that produced, and each is developed in a later section.
+
+- **Distributed.** Every clone is a complete repository with the full history. Committing, branching, logging, and diffing are local operations that never touch the network. Sharing is a separate, explicit act ([Remotes](#remotes)). There is no technical center; "the official repository" is a social convention.
+- **Snapshots, not deltas.** Each commit records the complete state of the project, not a list of edits. Older systems stored changes and reconstructed versions by replaying them; Git stores versions and computes changes on demand ([Anatomy](#anatomy-of-a-repository)).
+- **Content addressing for integrity.** Every object is named by the hash of its content, and every commit's hash covers its parent's hash. Tampering with any byte of history, or any disk corruption, changes every hash downstream of it and is detected immediately. You can trust a repository you fetched from a stranger if you trust a single commit hash.
+- **Branches as nearly free pointers.** A branch is a 41-byte file holding a commit hash. Creating one is instantaneous, and merges record their parents, so Git always knows what has been merged ([Branching](#branching), [Merging](#merging)).
+- **Speed as a feature.** Torvalds's requirement was that applying a patch take seconds, not minutes, because a kernel release involves tens of thousands of them. Git is written in C with that budget in mind.
+
+What the design did *not* optimize for is a gentle user interface. Git's early command set was a collection of low-level "plumbing" tools, and the friendlier "porcelain" commands were layered on afterward, inconsistently. That history is why some commands do several unrelated jobs (`checkout`), and why newer commands (`switch`, `restore`) have been added to split them apart. The model is clean; the interface is a historical accident on top of it.
+
+## Anatomy of a Repository
+::: {.subheading}
+The three trees and the object database
+:::
+
+To understand how Git tracks changes, you must look past your visible project files. Git manages your project using three conceptual areas (often called the **three trees**) backed by a simple key-value object database inside the hidden `.git` directory.
 
 ### The Three Trees
 ![](images/git-01.png){fig-align="center" width=8in}
 
 Efficient Git usage relies on knowing which "tree" you are currently manipulating.
 
-1. **The Working Directory (The Sandbox):** This is the actual file system on your computer where you modify files. These files are real, physical assets you open in your IDE.
-2. **The Staging Area / Index (The Blueprint):** A single, binary file located at `.git/index`. It acts as a preparation area that calculates exactly what the next snapshot will look like. When you run `git add`, you are taking a snapshot of your files at that exact moment and staging them.
-3. **The Commit History / HEAD (The Vault):** This is the permanent record. When you run `git commit`, Git takes the blueprint from the Staging Area and permanently writes it into the local database as a commit object. `HEAD` is simply a pointer showing which commit in the vault your Working Directory is currently reflecting.
+1. **The Working Directory (the sandbox):** the actual file system on your computer where you modify files. These are the real files you open in your editor.
+2. **The Staging Area, or Index (the blueprint):** a single binary file at `.git/index`. It describes exactly what the next commit will contain. When you run `git add`, you copy a file's current content into the index; later edits to the file do not affect what is staged until you add it again.
+3. **The Commit History, or HEAD (the vault):** the permanent record. When you run `git commit`, Git takes the blueprint from the index and writes it into the object database as a commit. `HEAD` is a pointer to the commit your working directory currently reflects.
 
-| Action                    | Source Tree             | Target Tree       | Command                  |
-|---------------------------|-------------------------|-------------------|--------------------------|
-| **Stage Changes**         | Working Directory       | Staging Area      | `git add <file>`         |
-| **Commit Changes**        | Staging Area            | Local Repository  | `git commit`             |
-| **Unstage Changes**       | Local Repository / HEAD | Staging Area      | `git reset <file>`       |
-| **Discard Local Changes** | Staging Area            | Working Directory | `git checkout -- <file>` |
+Most commands are best understood as copying content from one tree to another:
 
-### The Content-Addressable Storage
+| Action                    | Source Tree       | Target Tree       | Command                       |
+|:--------------------------|:------------------|:------------------|:------------------------------|
+| **Stage Changes**         | Working Directory | Index             | `git add <file>`              |
+| **Commit Changes**        | Index             | Commit History    | `git commit`                  |
+| **Unstage Changes**       | HEAD              | Index             | `git restore --staged <file>` |
+| **Discard Local Changes** | Index             | Working Directory | `git restore <file>`          |
+
+The last two rows have older spellings, `git reset <file>` and `git checkout -- <file>`, that you will still meet in documentation. [Creating and Switching](#creating-and-switching) explains why the newer commands exist.
+
+The index is the tree newcomers find strangest, since most version control systems have nothing like it. Its purpose is to decouple *what you have edited* from *what you commit*. You can edit five files, stage three of them, and commit a coherent change while the other two remain work in progress. It also makes Git fast: the index caches each tracked file's size and modification time, so `git status` can skip hashing files that have not been touched.
+
+### Content-Addressable Storage
 ::: {.subheading}
-The `.git/objects` Directory
+The `.git/objects` directory
 :::
 
-Git does not track file deltas (the differences between version A and version B). Instead, it acts as a content-addressable key-value store. When you stage or commit a file, Git compresses the content, hashes it using a cryptographic algorithm (SHA-1 or SHA-256), and stores it in `.git/objects`.
+At its core Git is a key-value store whose keys are derived from its values. When you stage or commit a file, Git prefixes the content with a short header, hashes it (SHA-1 by default, SHA-256 optionally), compresses it, and stores it in `.git/objects` under that hash. You can do this by hand with a plumbing command:
 
-The resulting 40-character hexadecimal string acts as both the unique identifier and the exact folder path to that data. If the content of a file does not change, its hash does not change, meaning Git only stores a single copy of that file across your entire history, no matter how many commits reference it.
+```bash
+echo 'hello' | git hash-object --stdin
+```
+```text
+ce013625030ba8dba906f756967f9e9ca394464a
+```
 
-Inside `.git/objects`, Git breaks data down into four primary object types:
+That hash is nothing more than the SHA-1 of the bytes `blob 6\0hello\n`, so any Git installation anywhere computes the same name for the same content. The hash is both the object's identity and its address on disk: the first two hex characters name a subdirectory and the remaining 38 name the file.
 
 ```text
 .git/objects/
-├── [First 2 chars of hash]/
-│   └── [Remaining 38 chars of hash]  --> (A zipped Blob, Tree, or Commit)
+├── ce/
+│   └── 013625030ba8dba906f756967f9e9ca394464a   --> (a zlib-compressed object)
 ```
 
-#### 1. Blobs
-::: {.subheading}
-Binary Large Objects
+Two consequences follow. First, identical content is stored once: if a file does not change across a thousand commits, all thousand commits point at the same blob. Second, objects are immutable. Changing even one byte produces a different hash and therefore a different object; the old one is untouched. Every "rewrite" in Git, from `--amend` to rebase, works by writing new objects and moving pointers, never by editing existing ones.
+
+::: {.callout-note}
+**Snapshots in the model, deltas on disk.** Storing a full copy of every changed file sounds wasteful, and for loose objects it is. Periodically Git packs objects into *packfiles*, where similar objects are delta-compressed against each other ([Housekeeping](#housekeeping)). The difference is that the deltas are a storage optimization chosen after the fact, not the data model. Logically, every commit is a complete snapshot.
 :::
 
-A **blob** stores raw file data. It contains only the text or data of a file, completely stripped of metadata. A blob does not know its own filename, its folder structure, or its modification date. It only knows its content.
+Git stores four kinds of object.
 
-#### 2. Trees
-A **tree** object solves the mystery of the missing filenames. A tree represents a directory. It is a simple text manifest that maps the SHA-1 hashes of blobs back to their actual filenames, permissions, and directory locations. Trees can also point to other trees to represent nested subdirectories.
+#### Blobs
+::: {.subheading}
+Binary large objects
+:::
 
-#### 3. Commits {#commit-objects}
-A **commit** object is a small text file pointing to a specific top-level tree object (the snapshot of the project root at that moment). It contains metadata: the author, the committer, the timestamp, the commit log message, and a pointer to one or more **parent commits** (the hashes of the commits that came immediately before it). This chain of parent pointers forms your history graph.
+A **blob** stores raw file data and nothing else. A blob does not know its own filename, its directory, its permissions, or its modification date. It only knows its content, which is exactly why two identical files share one blob.
 
-#### 4. Annotated Tags
-A tag is an explicit, unchanging pointer containing a commit hash, a tagger name, a message, and a timestamp, used to flag release points like `v1.0.0`.
+#### Trees
+A **tree** represents a directory. It is a manifest mapping names to hashes: each entry gives a mode (file, executable, symlink, or subdirectory), an object type, a hash, and a filename. Entries that are subdirectories point at other trees, so a single root tree describes an entire project snapshot.
+
+#### Commits {#commit-objects}
+A **commit** points at one root tree (the snapshot of the project at that moment) and adds the metadata: author, committer, timestamps, the message, and the hashes of zero or more **parent commits**. The first commit has no parent, an ordinary commit has one, and a merge commit has two or more. This chain of parent pointers is your history graph.
+
+#### Annotated Tags
+An **annotated tag** is an object pointing at a commit, with its own tagger, date, and message (and optionally a signature). It is used to mark release points like `v1.0.0`. [Tags](#tags) covers how they differ from lightweight tags.
+
+#### Looking Inside
+`git cat-file` prints any object, and walking from a commit down to a blob makes the model concrete:
+
+```bash
+git cat-file -p HEAD
+```
+```text
+tree 9d2e4f1a7b3c5d6e8f0a1b2c3d4e5f6a7b8c9d0e
+parent 3a1f9e07c2d14b5e8f6a7c9d0b1e2f3a4b5c6d7e
+author Ada Lovelace <ada@example.com> 1765545600 -0500
+committer Ada Lovelace <ada@example.com> 1765545600 -0500
+
+docs(git): restructure chapter
+```
+
+```bash
+git cat-file -p HEAD^{tree}
+```
+```text
+100644 blob 8f3e2a1c4b5d6e7f8091a2b3c4d5e6f708192a3b    _quarto.yml
+100644 blob 2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c    git.qmd
+040000 tree 1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d    images
+```
+
+The commit names a tree and a parent; the tree names blobs and subtrees; `git cat-file -p <blob-hash>` would print the file itself. There is nothing else. Everything Git does is built from these few object types and the pointers described next.
+
+### Refs and HEAD
+::: {.subheading}
+Human names for hashes
+:::
+
+Nobody wants to type 40 hex digits, so Git keeps **refs**: named pointers to commits, stored as tiny text files.
+
+```bash
+cat .git/refs/heads/main
+```
+```text
+3a1f9e07c2d14b5e8f6a7c9d0b1e2f3a4b5c6d7e
+```
+
+Branches live in `.git/refs/heads/`, tags in `.git/refs/tags/`, and remote-tracking branches in `.git/refs/remotes/` ([Remotes](#remotes)). Git may consolidate many refs into a single `.git/packed-refs` file for efficiency, so do not rely on every ref being a separate file, but the idea is the same.
+
+`HEAD` is a different kind of ref. Normally it is **symbolic**: rather than holding a hash, it names a branch.
+
+```bash
+cat .git/HEAD
+```
+```text
+ref: refs/heads/main
+```
+
+This indirection is what makes committing "on a branch" work. A new commit's parent is whatever `HEAD` resolves to, and when the commit is written, Git advances *the branch that `HEAD` names*. `HEAD` itself never changes; the branch moves underneath it.
+
+If you check out a specific commit rather than a branch, `HEAD` holds a raw hash instead. This is a **detached HEAD**. You can look around and even commit, but new commits belong to no branch; switch away and nothing points at them anymore. Git warns you when this happens, and the fix is simply to create a branch where you stand (`git switch -c <name>`).
+
+| Ref | Lives in | Moves when |
+|:----|:---------|:-----------|
+| Branch (`main`) | `.git/refs/heads/` | You commit while `HEAD` names it, or merge, reset, or rebase it. |
+| Tag (`v1.0`) | `.git/refs/tags/` | Never, unless you force it. |
+| Remote-tracking branch (`origin/main`) | `.git/refs/remotes/` | You fetch. |
+| `HEAD` | `.git/HEAD` | You switch branches or check out a commit. |
 
 ### Putting It All Together
 ::: {.subheading}
-The Commit Mechanism
+The commit mechanism
 :::
 
-When you make a single commit changing one file in a subfolder:
+When you make a single commit changing one file in a subdirectory:
 
 1. Git writes a new **blob** for the modified file content.
-2. Git writes a new **tree** for the subfolder to map the new blob to its filename.
-3. Git writes a new top-level **tree** for the repository root to link to the updated subfolder tree. Unchanged folders continue to point to their existing, older tree objects.
-4. Git writes a **commit object** pointing to the new root tree and listing the previous commit hash as its parent.
-5. Git updates your current branch pointer (which is just a text file inside `.git/refs/heads/`) to point to the hash of this new commit object.
+2. Git writes a new **tree** for the subdirectory, mapping the new blob to its filename.
+3. Git writes a new root **tree** linking to the updated subdirectory tree. Unchanged directories continue to point to their existing tree objects.
+4. Git writes a **commit object** pointing to the new root tree and listing the previous commit's hash as its parent.
+5. Git updates the branch that `HEAD` names (a file in `.git/refs/heads/`) to hold the new commit's hash.
+
+Steps 1 through 4 only add objects. Step 5 is the only mutation in the whole process, and it overwrites a single 41-byte file. That asymmetry, immutable objects plus a handful of movable pointers, is the key to nearly everything that follows: why branching is cheap, why rewriting history is possible, and why "lost" commits are almost always recoverable.
+
+::: {.see-more}
+- [Pro Git, Chapter 10: Git Internals](https://git-scm.com/book/en/v2/Git-Internals-Plumbing-and-Porcelain){target="_blank" rel="noopener noreferrer"}
+- [gitglossary](https://git-scm.com/docs/gitglossary){target="_blank" rel="noopener noreferrer"}
+:::
 
 ## Committing
 ::: {.subheading}
 Turning the index into history
 :::
 
-A commit is the one moment where the index becomes permanent. Everything you staged is frozen into the object database as described in [Putting It All Together](#putting-it-all-together), along with a single thing Git cannot produce for you: the message.
+A commit is the one moment where the index becomes permanent. Getting there has three parts: deciding what goes into the index, keeping out what never should, and saying what the change means.
+
+### Staging
+::: {.subheading}
+Building the next snapshot
+:::
+
+`git status` is the command to run before and after almost everything else. It compares all three trees: HEAD against the index ("changes to be committed"), the index against the working directory ("changes not staged"), and the working directory against nothing at all ("untracked files"). The short form compresses that into two columns:
+
+```bash
+git status --short
+```
+```text
+M  c.qmd
+ M cpp.qmd
+MM git.qmd
+A  logic-predicate.qmd
+?? scratch.md
+```
+
+The left column is the index compared with HEAD, and the right column is the working tree compared with the index. So `M ` is staged, ` M` is modified but unstaged, `MM` is staged and then edited again (the commit will get the staged version, not the one on disk), `A ` is a newly added file, and `??` means Git has never seen this file.
+
+`git diff` follows the same geometry. With no arguments it compares the working tree to the index, which is to say it shows what you have *not* staged. `git diff --staged` (a synonym for `--cached`) compares the index to HEAD, which is what you *will* commit. `git diff HEAD` compares the working tree to HEAD, everything at once. Mixing these up is the classic cause of "but `git diff` shows nothing, so why is the commit not empty?"
+
+Staging is not all or nothing at the file level. `git add -p` walks through each changed hunk and asks whether to stage it, which lets you split an afternoon of mixed edits into separate, coherent commits. This is the index paying for itself.
+
+| Objective | Command | Context |
+|:----------|:--------|:--------|
+| **See All Three Trees** | `git status` | Staged, unstaged, and untracked, with hints for what to do next. |
+| **Compact Status** | `git status -sb` | Two-column format plus the branch and its ahead/behind count. |
+| **Stage a File** | `git add <path>` | Copies the file's current content into the index. |
+| **Stage Everything** | `git add -A` | All modifications, additions, and deletions in the repository. |
+| **Stage Hunk by Hunk** | `git add -p` | Interactive. Commit part of a file, keep the rest for later. |
+| **What's Unstaged** | `git diff` | Working tree compared with the index. |
+| **What's Staged** | `git diff --staged` | Index compared with HEAD: exactly what `git commit` will record. |
+| **Remove a File** | `git rm <path>` | Deletes it from the working tree and stages the deletion. |
+| **Stop Tracking a File** | `git rm --cached <path>` | Removes it from the index but leaves it on disk. |
+| **Rename a File** | `git mv <old> <new>` | Shorthand for `mv`, `git rm`, `git add`. |
+| **Commit** | `git commit` | Opens your editor for the message. `-m "..."` supplies it inline. |
+
+::: {.callout-note}
+**Git does not record renames.** `git mv` is pure convenience: no "rename" is stored anywhere, because a commit is a snapshot and a snapshot has no notion of where its files used to be. When you ask (`git status`, `git log --follow`, `git blame -M`), Git *infers* renames by comparing snapshots and pairing a deleted file with an added one whose content is sufficiently similar. A rename combined with heavy edits in the same commit may therefore show up as a delete and an add. If renames matter to you, commit the move on its own first.
+:::
+
+### Ignoring Files
+::: {.subheading}
+`.gitignore`
+:::
+
+Build output, virtual environments, editor swap files, and secrets should never be committed, and listing them as untracked in every `git status` would bury the files that matter. A `.gitignore` file lists patterns Git should treat as invisible to `add` and `status`:
+
+```text
+# Quarto build output
+/_site/
+/.quarto/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Keep the directory, ignore its contents
+logs/*
+!logs/.gitkeep
+```
+
+A trailing `/` matches only directories, a leading `/` anchors the pattern to the `.gitignore`'s own directory, `**` matches across directory levels, and `!` re-includes something an earlier pattern excluded. A `.gitignore` may appear in any directory and applies beneath it.
+
+There are three places ignore rules can live, and the choice is about who the rule is for. The committed `.gitignore` is for everyone who clones the project (build products, dependency directories). `.git/info/exclude` uses the same syntax but is never committed, for clutter peculiar to your own clone. The global file (`core.excludesFile`, by default `~/.config/git/ignore`) is for clutter peculiar to *you*, like `.DS_Store` or your editor's backup files, which should not be pushed onto every project you touch.
+
+::: {.callout-warning}
+**Ignoring does not untrack.** `.gitignore` only affects files Git is not already tracking. If you commit `config.local` and then add it to `.gitignore`, Git keeps tracking it and keeps reporting changes. Run `git rm --cached config.local` to remove it from the index (the file stays on disk), then commit. If the file held a secret, it is still in every earlier commit; rotate the secret.
+:::
+
+When a file is mysteriously missing from `git status`, ask Git which rule is hiding it:
+
+```bash
+git check-ignore -v _site/index.html
+```
+```text
+.gitignore:2:/_site/    _site/index.html
+```
+
+The distinction between *untracked* and *ignored* matters again in [Cleaning](#cleaning), where `git clean` treats the two categories separately.
 
 ### Writing the Message
 ::: {.subheading}
@@ -152,7 +372,7 @@ Everything below `>8` is discarded when you save, so the diff costs nothing to h
 
 Lines beginning with `#` are stripped like any other comment, so a template made entirely of comments acts as a cheat sheet that never leaks into history.
 
-#### The `prepare-commit-msg` Hook
+#### The `prepare-commit-msg` Hook {#prepare-commit-msg}
 Hooks are executable scripts in `.git/hooks/` that Git runs at fixed points. `prepare-commit-msg` runs after Git has built the default message and before the editor opens. It receives the path of the message file as `$1` and the message's source as `$2` (`message` for `-m`, `template`, `merge`, `squash`, or `commit` for `--amend`), so it can step aside when you've already supplied a message. This one appends the staged file list as comments:
 
 ```sh
@@ -172,145 +392,180 @@ An LLM can do what Git and a shell script can't: read the diff and summarize wha
 
 The draft is a starting point. A model sees the *what* clearly but has to guess at the *why*, and the why is usually the part worth keeping.
 
+### Amending
+::: {.subheading}
+Fixing the commit you just made
+:::
+
+You commit, then notice a typo, or a file you forgot to stage. `git commit --amend` builds a new commit from the current index and puts it *in place of* the tip commit: same parent, new snapshot, optionally a new message. Stage the fix first, then amend.
+
+```bash
+git add forgotten-file.qmd
+git commit --amend --no-edit
+```
+
+Remember from [Content-Addressable Storage](#content-addressable-storage) that objects are immutable. Amending does not edit the old commit; it writes a new one with a new hash and moves the branch to it. The old commit still exists, unreferenced, which is why an amend can be undone through the reflog ([Recovery](#recovery)). It is also why amending a commit you have already pushed creates the same problem as any other history rewrite ([Rebasing](#rebasing)).
+
+| Objective | Command | Context |
+|:----------|:--------|:--------|
+| **Fix the Last Commit** | `git commit --amend` | Replaces the tip commit with the index; opens the editor on the old message. |
+| **Amend, Keep the Message** | `git commit --amend --no-edit` | Folds staged changes into the tip commit silently. |
+| **Reword Only** | `git commit --amend -m "<message>"` | With nothing staged, changes only the message. |
+| **Fix an Older Commit** | `git commit --fixup=<hash>` | Records a fix to be folded in later by `rebase --autosquash` ([Interactive Rebasing](#interactive-rebasing)). |
+
 ::: {.see-more}
 - [git-commit documentation](https://git-scm.com/docs/git-commit){target="_blank" rel="noopener noreferrer"}
+- [gitignore documentation](https://git-scm.com/docs/gitignore){target="_blank" rel="noopener noreferrer"}
 - [githooks: prepare-commit-msg](https://git-scm.com/docs/githooks#_prepare_commit_msg){target="_blank" rel="noopener noreferrer"}
 - [Conventional Commits](https://www.conventionalcommits.org/){target="_blank" rel="noopener noreferrer"}
 :::
 
-## Search & Investigation
-Investigation in Git falls into two fundamentally different activities, and confusing them is the source of most frustration. The first is **searching a single snapshot**: "where, in the code as it exists *right now*, does this function live?" The second is **searching across history**: "*when*, across the thousands of snapshots in my object database, did this line appear, change, or vanish?" The working tree is a single point in time; history is the entire DAG of commits behind it. Different questions, different tools. The subsections below are ordered from the gentlest (walking the timeline) to the most surgical (binary-searching the graph for a regression).
-
-### Basic Navigation & History
+## Branching
 ::: {.subheading}
-Exploring the Timeline
+Movable pointers into the graph
 :::
 
-Everything here is built on a single command, `git log`, which is simply a walk over the parent pointers introduced earlier. Recall that each commit object stores a hash of its parent ([Commits](#commit-objects)); `git log` starts at `HEAD` and follows those pointers backwards, printing each commit it visits. That is the entire mechanism. Every flag below is just a filter applied to that walk: `--author` discards commits whose author field doesn't match, `--since` discards commits outside a time window, and `-- <file_path>` discards commits whose snapshot didn't touch that path. Because it is a graph walk and not a flat list, `--graph` can draw the branch and merge topology directly, and `--all` tells the walk to start from *every* branch tip rather than just your current `HEAD`.
+Branching is where Git's design pays off most visibly. In Subversion a branch is a copy of a directory tree, a convention layered on the filesystem, and its relationship to the trunk has to be tracked separately. In Git a branch is a ref ([Refs and HEAD](#refs-and-head)): a file containing one commit hash. Creating a branch writes 41 bytes. Switching branches rewrites the working tree to match another snapshot. Nothing is copied, so there is no reason to hesitate before making one, and idiomatic Git uses branches constantly: one per feature, one per experiment, one per bug fix.
 
-| Objective                  | Command                            | Purpose / Context                                                               |
-|:---------------------------|:-----------------------------------|:--------------------------------------------------------------------------------|
-| **Visual History**         | `git log --oneline --graph --all`  | Displays a compact, visual representation of all branches, merges, and commits. |
-| **Filter by Author**       | `git log --author="Name"`          | Restricts the history to commits made by a specific person.                     |
-| **Filter by Date**         | `git log --since="2 weeks ago"`    | Restricts the history to a specific timeframe (e.g., `--since`, `--until`).     |
-| **Filter by File**         | `git log -- <file_path>`           | Shows only the commits that modified a specific file or directory.              |
-| **Search Commit Messages** | `git log --grep="fix memory leak"` | Filters the walk to commits whose *log message* matches the pattern.            |
-| **Inspect a Commit**       | `git show <hash>`                  | Displays the log message and full diff of exactly what changed in that commit.  |
+### Branches Are Pointers
+Take a repository with three commits on `main`. Creating a branch adds a second pointer to the same commit:
 
-::: {.callout-note}
-`--grep` searches the commit *message*, the human prose you wrote. This is a different axis entirely from `-S` and `-G` in the [Advanced Code Tracing](#advanced-code-tracing) table below, which search the *content of the diff* (the code itself). "Find the commit where someone mentioned the leak" versus "find the commit where the leaking line actually changed" are distinct questions, and Git gives you a distinct flag for each.
-:::
-
-### Searching the Working Tree
-::: {.subheading}
-`git grep` vs. the System `grep`
-:::
-
-This is the "single snapshot" half of investigation, and it is worth being explicit about why a dedicated tool exists. You could run the ordinary system `grep -r` over your project folder, but it has no idea what Git is tracking: it will descend into `node_modules`, dredge up build artifacts, and search files you have told Git to ignore. `git grep` searches only the contents Git knows about, which makes it both faster (it consults the index rather than stat-ing every file on disk) and cleaner (it honors `.gitignore`). Critically, it can also search any *past* snapshot without touching your working directory: by naming a commit or tag, you ask Git to decompress that historical tree and search it in place, then hand you the results while your checked-out files stay exactly as they are.
-
-| Objective                  | Command                              | Purpose / Context                                                                         |
-|:---------------------------|:-------------------------------------|:------------------------------------------------------------------------------------------|
-| **Search Current Code**    | `git grep "pattern"`                 | Searches all tracked files in the working tree; respects `.gitignore`.                    |
-| **Show Line Numbers**      | `git grep -n "pattern"`              | Prepends the line number to each match for direct navigation.                             |
-| **Search a Past Snapshot** | `git grep "pattern" <commit_or_tag>` | Searches the content of any historical commit or tag without checking it out.             |
-| **Count Matches per File** | `git grep -c "pattern"`              | Reports how many times the pattern appears in each file rather than the lines themselves. |
-
-### Working with Tags
-::: {.subheading}
-Locating and Understanding Releases
-:::
-
-It is worth clearing up exactly where tags live, because it explains why their search commands behave the way they do. A tag is **not** part of any branch. Branches and tags are both just *refs*, named pointers to a commit hash, but they sit in different drawers: branches in `.git/refs/heads/`, tags in `.git/refs/tags/`. The difference is behavioral. A branch ref moves forward automatically every time you commit on it; a tag ref never moves on its own once created. So a tag isn't anchored to a branch at all, it is anchored directly to a single commit. That commit may happen to be reachable from several branches, or from none (if every branch that once contained it has since moved on), and the tag will sit there pointing at it regardless.
-
-This is why `git tag` lists *every* tag in the repository rather than "the tags on this branch", the concept of "tags on a branch" doesn't exist. When you genuinely want the branch relationship, you have to ask the inverse question with `git branch --contains`: given this tagged commit, which branches have it somewhere in their ancestry?
-
-| Objective                  | Command                            | Purpose / Context                                                                    |
-|:---------------------------|:-----------------------------------|:-------------------------------------------------------------------------------------|
-| **List All Tags**          | `git tag`                          | Outputs a list of all tags in the repository (tags are global, not per-branch).      |
-| **Search Tags by Pattern** | `git tag -l "v2.0*"`               | Filters the tag list using wildcard patterns to find specific versions.              |
-| **Inspect a Tag**          | `git show <tag_name>`              | Displays the tag's metadata (annotated message, tagger) and the commit it points to. |
-| **Find Branches with Tag** | `git branch --contains <tag_name>` | Lists all branches that have this tag's commit in their ancestry line.               |
-
-### Advanced Code Tracing {#advanced-code-tracing}
-::: {.subheading}
-Git as a Directed Acyclic Graph (DAG)
-:::
-
-This is the "across history" half of investigation, and it leans entirely on the structure built in [The Anatomy of a Git Repository](#the-anatomy-of-a-git-repository). Because Git stores full snapshots linked by parent pointers ([Commits](#commit-objects)) rather than a flat changelog, you are not searching a list, you are traversing a Directed Acyclic Graph: directed because parent pointers run one way (backwards in time), acyclic because a commit can never be its own ancestor. The tools below query that graph by *content transformation*. Rather than asking "what is in this commit", they ask "between a commit and its parent, did this string's count change, did this regex appear in the diff, did this specific line get rewritten?" That comparison against the parent is what lets you pinpoint the exact moment a piece of code came into being.
-
-The two pickaxe variants are easy to confuse, so the distinction is worth stating plainly. `-S` is a *counting* search: it flags a commit only when the number of occurrences of your string differs from the parent, which answers "where was this added or removed?" `-G` is a *content* search: it flags any commit whose diff has an added or removed line matching your regex, even if the total count is unchanged, which answers "where was a line containing this touched at all?" Reach for `-S` to find an introduction or deletion; reach for `-G` to catch a modification that `-S` would miss because the line was edited rather than added.
-
-| Objective                          | Command                                | Purpose / Context                                                                                                  |
-|:-----------------------------------|:---------------------------------------|:-------------------------------------------------------------------------------------------------------------------|
-| **Find String Addition/Removal**   | `git log -S "search_string" --oneline` | Locates commits where the absolute count of the string changed. (The "Pickaxe" search).                            |
-| **Find String Regular Expression** | `git log -G "regex_pattern" -p`        | Locates commits where an added or removed diff line matches the pattern, even if the count is unchanged.           |
-| **Track Line History Range**       | `git log -L <start>,<end>:<file_path>` | Traces the evolution of specific line ranges across time.                                                          |
-| **Trace File Rename History**      | `git log --follow -- <file_path>`      | Ensures history tracking persists across file renames.                                                             |
-| **Inspect Line Ancestry**          | `git blame -w -M <file_path>`          | Displays author and commit hash for each line, ignoring whitespace (`-w`) and moving lines within the file (`-M`). |
-| **Blame Past a Noise Commit**      | `git blame <commit>^ -- <file_path>`   | Re-runs blame against the *parent* of a known formatting commit, skipping it to reveal the real author beneath.    |
-
-### Hunting a Regression
-::: {.subheading}
-`git bisect`
-:::
-
-The tools above find *where code lives*; `git bisect` finds *which commit broke something*, and it is the most powerful investigation tool Git offers. The insight is that your history is a sorted sequence: somewhere along the chain of commits there is a transition from "working" to "broken", and you want the single commit where that flip happened. Checking every commit one by one is linear, but because the commits are ordered, you can binary-search them instead. Tell Git one commit that is known **good** and one that is known **bad**, and it checks out the commit halfway between them. You test it and report `good` or `bad`; Git discards the half that cannot contain the transition and bisects again. A history of a thousand commits collapses to roughly ten tests.
-
-| Objective                | Command                                        | Purpose / Context                                                              |
-|:-------------------------|:-----------------------------------------------|:-------------------------------------------------------------------------------|
-| **Begin a Hunt**         | `git bisect start`                             | Enters bisect mode, ready to receive the boundary commits.                     |
-| **Mark the Boundaries**  | `git bisect bad` <br> `git bisect good <hash>` | Declares the current commit broken and an older commit known to work.          |
-| **Report a Test Result** | `git bisect good` / `git bisect bad`           | Reports the checked-out midpoint, prompting Git to narrow the range further.   |
-| **Automate the Search**  | `git bisect run <test_command>`                | Runs a script at each step, using its exit code to mark commits automatically. |
-| **End the Hunt**         | `git bisect reset`                             | Restores `HEAD` to where you started before the bisect began.                  |
-
-### Recovering Lost Work
-::: {.subheading}
-`git reflog`
-:::
-
-Not all investigation is about other people's code; sometimes you need to investigate your own recent past, usually after a rebase or reset that seems to have eaten your commits. Here is the reassuring truth: those commits are almost never gone. When a branch ref moves off a commit, the commit object still sits in the database; it has merely become *unreachable*, with no ref pointing at it. The **reflog** is Git's private journal of everywhere `HEAD` and your branch tips have pointed, recorded every time they moved. It is purely local and never pushed. Because it remembers the hash a ref held *before* your destructive command, it gives you the address of the "lost" commit so you can point a branch back at it and bring it back to life.
-
-| Objective                     | Command                         | Purpose / Context                                                                     |
-|:------------------------------|:--------------------------------|:--------------------------------------------------------------------------------------|
-| **View HEAD Movements**       | `git reflog`                    | Lists recent positions of `HEAD` with their hashes and the action that moved them.    |
-| **Inspect a Lost Commit**     | `git show HEAD@{2}`             | Shows the commit `HEAD` pointed to two moves ago, using reflog's positional syntax.   |
-| **Recover to a Prior State**  | `git reset --hard HEAD@{1}`     | Moves your branch back to where it was one action ago, undoing a bad reset or rebase. |
-| **Rescue an Orphaned Commit** | `git branch rescue <lost_hash>` | Anchors a new branch to a commit found in the reflog, making it reachable again.      |
-
-### Tutorial
-::: {.subheading}
-Tracking the Origins of Code
-:::
-
-When a standard `git blame` shows a generic "Refactor formatting" commit instead of the actual author of the logic, the file's ancestry must be traced backwards.
-
-1. **Locate the line range** of interest in your file (e.g., lines 45 through 60 in `analysis.qmd`).
-2. **Execute the line-log search** to filter the DAG down to only modifications affecting those lines:
-   ```bash
-   git log -L 45,60:analysis.qmd --oneline
-   ```
-3. **Identify the root commit** at the bottom of this generated log.
-4. If the code was introduced from another file entirely, run a **pickaxe search** using a signature keyword or definition from that snippet across the whole history:
-   ```bash
-   git log -S "void calculate_weights" -p --raw
-   ```
-
-If `git blame` keeps stopping at the same formatting commit, blame its parent instead to step past the noise and find the commit that actually wrote the logic:
-
-```bash
-git blame <formatting_commit>^ -- analysis.qmd
+```text
+      A---B---C [main, feature]   (HEAD -> main)
 ```
 
-## Merging {#merging}
+Switching to `feature` changes only which branch `HEAD` names. Committing then advances `feature` and leaves `main` behind:
+
+```text
+      A---B---C [main]
+               \
+                D [feature]   (HEAD -> feature)
+```
+
+Nothing about commit `D` says it is "on" `feature`. Commits do not belong to branches; branches point at commits, and a commit is "on" every branch from which it can be reached by following parent pointers. `C` is on both branches. If you deleted `feature`, `D` would still exist, merely unreachable ([Recovery](#recovery)).
+
+### Creating and Switching
+::: {.subheading}
+`git switch` and `git checkout`
+:::
+
+`git switch` moves `HEAD` to another branch and updates the index and working tree to match. If you have uncommitted changes that would be overwritten, it refuses; changes that do not conflict travel with you to the new branch. When you need a clean tree to switch, [stash](#stashing-git-stash) the changes first.
+
+| Objective | Command | Context |
+|:----------|:--------|:--------|
+| **List Branches** | `git branch` | Local branches; `*` marks the current one. |
+| **List with Tips** | `git branch -v` | Adds each branch's tip hash and message. |
+| **List Everything** | `git branch -a` | Includes remote-tracking branches. |
+| **Create a Branch** | `git branch <name>` | Creates the pointer at `HEAD` but stays where you are. |
+| **Create and Switch** | `git switch -c <name>` | The common case. |
+| **Branch from Elsewhere** | `git switch -c <name> <start>` | Starts the branch at another branch, tag, or commit. |
+| **Switch Branches** | `git switch <name>` | Moves `HEAD`, rewrites the working tree. |
+| **Go Back** | `git switch -` | Returns to the previous branch, like `cd -`. |
+| **Rename a Branch** | `git branch -m <old> <new>` | Renames the ref; reflog history comes along. |
+
+::: {.callout-note}
+**`git switch` vs. `git checkout`.** `switch` arrived in Git 2.23 alongside `git restore` (see [Modified and Staged Files](#modified-staged-files)) to split up the overloaded `git checkout`. `checkout` did two unrelated jobs, moving `HEAD` and overwriting files, and chose between them based on its arguments; `git checkout foo` meant "switch to branch `foo`" or "discard edits to file `foo`" depending on which happened to exist. `switch` only moves `HEAD`, and it adds a safety rail: it will not land on a bare commit (a [detached HEAD](#refs-and-head)) unless you say `--detach`.
+
+| Intent                         | `checkout`             | `switch`                      |
+|:-------------------------------|:-----------------------|:------------------------------|
+| Go to a branch                 | `git checkout feature` | `git switch feature`          |
+| Create and go to a branch      | `git checkout -b new`  | `git switch -c new`           |
+| Go to a bare commit            | `git checkout a1b2c3d` | `git switch --detach a1b2c3d` |
+| Go back to the previous branch | `git checkout -`       | `git switch -`                |
+
+`checkout` is not deprecated, and most documentation in the wild still uses it.
+:::
+
+### Deleting Branches
+::: {.subheading}
+Pruning local refs
+:::
+
+Branches are cheap to make and easy to forget, so a working repository accumulates them. Deleting a branch deletes only the pointer; the commits remain in the database, and if no other ref reaches them they become unreachable but recoverable for a while ([Recovery](#recovery)). Git still guards against accidents: `-d` refuses to delete a branch whose commits are not reachable from your current branch or its upstream, because deleting it would orphan work.
+
+| Objective                  | Command                       | Context                                                            |
+|:---------------------------|:------------------------------|:-------------------------------------------------------------------|
+| **Delete a Merged Branch** | `git branch -d <name>`        | Refuses if the branch holds unmerged commits. The safe default.    |
+| **Force-Delete a Branch**  | `git branch -D <name>`        | Deletes regardless. The commits survive in the reflog.             |
+| **List Merged Branches**   | `git branch --merged main`    | Already folded into `main`, so deleting them loses nothing.        |
+| **List Unmerged Branches** | `git branch --no-merged main` | Work that would be orphaned by deletion. Read this before a purge. |
+
+::: {.callout-note}
+**Squash-merged branches will not show up as merged.** If your workflow ends each milestone with a squashed PR ([Squashing](#squashing)), `git branch --merged main` will *not* list the feature branch you just merged, and `git branch -d` will refuse to delete it. This is not a bug. Squashing produces a brand new commit whose content matches your branch but whose hash is not a descendant of the branch tip, so as far as the graph is concerned your branch was never merged at all. `git branch -D` is the correct tool here. Verify the work really did land (`git log main --oneline | head`) and then force the delete without guilt.
+:::
+
+Remote-tracking branches have their own cleanup, covered in [Pruning Stale Refs](#pruning-stale-refs).
+
+### Tags
+::: {.subheading}
+Pointers that never move
+:::
+
+A tag is a ref that marks a commit permanently, almost always a release. It is worth being exact about where tags live, because it explains how they behave. Branches and tags are both refs, but they sit in different drawers: branches in `.git/refs/heads/`, tags in `.git/refs/tags/`. The difference is behavioral. A branch ref moves forward every time you commit on it; a tag ref never moves on its own. So a tag isn't anchored to a branch at all, it is anchored directly to a single commit. That commit may be reachable from several branches, or from none, and the tag will sit there pointing at it regardless.
+
+This is why `git tag` lists *every* tag in the repository rather than "the tags on this branch": the concept of "tags on a branch" doesn't exist. When you genuinely want the branch relationship, you ask the inverse question with `git branch --contains`: given this tagged commit, which branches have it somewhere in their ancestry?
+
+There are two kinds of tag. A **lightweight** tag is a bare ref, a name for a hash and nothing more, much like a branch that does not move. An **annotated** tag is a full [tag object](#annotated-tags) with its own author, date, and message, which the ref then points at. Use annotated tags for releases: they record who tagged what and when, they can be signed, and `git describe` uses only annotated tags by default. Lightweight tags are for private bookmarks.
+
+| Objective                  | Command                                     | Context                                                                              |
+|:---------------------------|:--------------------------------------------|:-------------------------------------------------------------------------------------|
+| **Tag a Release**          | `git tag -a v1.2 -m "Release 1.2"`          | Creates an annotated tag at `HEAD`.                                                  |
+| **Tag an Older Commit**    | `git tag -a v1.1 <hash> -m "..."`           | Tags any commit, not just the current one.                                           |
+| **Bookmark a Commit**      | `git tag <name>`                            | Lightweight tag: a bare ref with no metadata.                                        |
+| **List All Tags**          | `git tag`                                   | Every tag in the repository (tags are global, not per-branch).                       |
+| **Search Tags by Pattern** | `git tag -l "v2.0*"`                        | Filters the tag list with wildcard patterns.                                         |
+| **Inspect a Tag**          | `git show <tag_name>`                       | The tag's metadata (annotated message, tagger) and the commit it points to.          |
+| **Find Branches with Tag** | `git branch --contains <tag_name>`          | Lists all branches that have this tag's commit in their ancestry.                    |
+| **Describe a Commit**      | `git describe`                              | Names `HEAD` relative to the nearest annotated tag, e.g. `v1.2-14-g3a1f9e0`.        |
+| **Publish Tags**           | `git push origin v1.2` / `git push --tags`  | Tags are *not* pushed by default; you must push them explicitly.                     |
+| **Delete a Tag**           | `git tag -d <name>`                         | Local only. `git push origin --delete <name>` removes it from the remote.           |
+
+::: {.see-more}
+- [Pro Git, 3.1: Branches in a Nutshell](https://git-scm.com/book/en/v2/Git-Branching-Branches-in-a-Nutshell){target="_blank" rel="noopener noreferrer"}
+- [git-switch documentation](https://git-scm.com/docs/git-switch){target="_blank" rel="noopener noreferrer"}
+- [git-tag documentation](https://git-scm.com/docs/git-tag){target="_blank" rel="noopener noreferrer"}
+:::
+
+## Merging
 ::: {.subheading}
 What a merge actually does to the graph
 :::
 
 Merging is how two lines of work become one. Strip away the ceremony and the result is startlingly ordinary: a merge commit is a regular commit object whose only distinguishing feature is that it lists **two parents** instead of one ([Commits](#commit-objects)). It points at a single snapshot tree like every other commit. Nothing in the object database records "this was a merge" beyond that second parent pointer, which is why `git log --merges` can find merge commits simply by counting parents.
 
-The interesting work happens before that commit is written, when Git has to decide what the combined snapshot should contain. It does this with a **three-way merge**, and the three inputs are worth naming: *ours* (the tip of the branch you are on), *theirs* (the tip of the branch you are merging in), and the **merge base**, their most recent common ancestor ([Finding Where Two Branches Diverged](#finding-where-two-branches-diverged)). Comparing the two tips directly would be hopeless, because a line that differs between them could mean either side added it or either side deleted it. The base breaks the tie. For each region of each file, Git asks how each side changed relative to the base: if only one side touched it, take that side's version; if neither did, keep it; if both changed it differently, stop and call it a **conflict**. A conflict, then, is not Git failing. It is Git correctly reporting that two people made incompatible decisions about the same lines, and that only a human can choose.
+Branches **diverge** when each receives commits the other lacks after their last common ancestor. Divergence is the normal state of parallel work, and this section covers the two ways of resolving it, merging and rebasing, along with the conflicts either can raise.
 
+```text
+      B---C [feature]
+     /
+    A---D---E [main]
+```
+
+### Finding Where Two Branches Diverged
+::: {.subheading}
+The fork in the road
+:::
+
+Before integrating two branches it helps to answer a prior question: *where did they split?* That commit, their most recent common ancestor (commit `A` in the diagram above), is the **merge base**, and `git merge-base` finds it. It is not a curiosity: the merge base is the third input to every three-way merge and the starting point of every rebase.
+
+```bash
+git merge-base main feature      # the commit where the two diverged
+```
+
+From there, two cousins answer "what's different?":
+
+| Command                                | What it gives you                                                    |
+|:---------------------------------------|:---------------------------------------------------------------------|
+| `git merge-base A B`                   | The single best common ancestor: the fork in the road.               |
+| `git merge-base --all A B`             | *All* common ancestors, for criss-crossed merge histories.           |
+| `git log --oneline A..B`               | Commits on `B` but not `A` (everything after the fork, on B's side). |
+| `git log --oneline --left-right A...B` | Both sides at once: `<` is unique to `A`, `>` unique to `B`.         |
+
+::: {.callout-note}
+**Two dots vs. three.** `A..B` means "reachable from B but not A." `A...B` (symmetric difference) means "reachable from one but not both", and the **merge base is exactly the point where the three-dot range stops.** That's why finding the fork and listing the divergence are the same idea viewed from two angles.
+:::
+
+### Fast-Forward Merges
 There is one case where no merge is needed at all. If the branch you are on is itself an ancestor of the branch you are merging in, nothing has diverged; your branch is simply behind. Git performs a **fast-forward**: it slides your branch ref forward to the other tip and writes no new commit.
 
 ```text
@@ -323,7 +578,10 @@ After git merge feature (fast-forward):
             A---B---C---D [main, feature]
 ```
 
-When both sides have new commits, a fast-forward is impossible and Git writes a true merge commit `M` whose two parents are the old tips:
+### The Three-Way Merge
+When both sides have new commits, Git has to decide what the combined snapshot should contain. It does this with a **three-way merge**, and the three inputs are worth naming: *ours* (the tip of the branch you are on), *theirs* (the tip of the branch you are merging in), and the [merge base](#finding-where-two-branches-diverged). Comparing the two tips directly would be hopeless, because a line that differs between them could mean either side added it or either side deleted it. The base breaks the tie. For each region of each file, Git asks how each side changed relative to the base: if only one side touched it, take that side's version; if neither did, keep it; if both changed it differently, stop and call it a **conflict**.
+
+The result is a true merge commit `M` whose two parents are the old tips:
 
 ```text
 Before:     A---B---E [main]
@@ -348,6 +606,48 @@ Fast-forwarding is the default whenever it is possible, and the two flags that o
 | **Back Out of a Merge**      | `git merge --abort`             | Abandons a conflicted merge and restores the pre-merge state.                 |
 | **List Merge Commits**       | `git log --merges --oneline`    | Shows only commits with more than one parent.                                 |
 
+### Resolving Conflicts
+::: {.subheading}
+When both sides changed the same lines
+:::
+
+A conflict is not Git failing. It is Git correctly reporting that two lines of work made incompatible decisions about the same lines, and that only a human can choose. When it happens, Git stops partway: everything that merged cleanly is already staged, and each conflicted file is left in the working tree with **conflict markers** around the disputed region.
+
+```text
+<<<<<<< HEAD
+    buffer_size = 512
+=======
+    buffer_size = 1024
+>>>>>>> feature
+```
+
+The block above `=======` is *ours* (`HEAD`); the block below is *theirs*. Setting `merge.conflictStyle` to `zdiff3` adds a third block between them showing the merge base, so you can see what each side changed *from*, which often makes the right resolution obvious:
+
+```bash
+git config --global merge.conflictStyle zdiff3
+```
+
+The resolution loop is the same for a merge, a rebase, a cherry-pick, or a stash pop:
+
+1. **Find the conflicts.** `git status` lists them under "Unmerged paths".
+2. **Edit each file** into the version you actually want and delete every marker. Or take one side wholesale with `git restore --ours <path>` or `git restore --theirs <path>`.
+3. **Mark it resolved** by staging it: `git add <path>`. Staging is how you tell Git a conflict is settled.
+4. **Continue** the operation: `git merge --continue` (or simply `git commit`), `git rebase --continue`, and so on. Or abandon the whole thing with `--abort`, which restores the state from before you started.
+
+::: {.callout-warning}
+**"Ours" and "theirs" swap during a rebase.** A rebase works by checking out the *target* branch and replaying your commits onto it ([Rebasing](#rebasing)). So while it runs, `HEAD` is the upstream branch, "ours" is upstream, and "theirs" is *your* commit being replayed. The top block of a rebase conflict is the upstream code; the bottom block, labeled with your commit's hash and message, is your change. `--ours` and `--theirs` follow the same inversion. It is backwards from intuition and correct by construction.
+:::
+
+| Objective | Command | Context |
+|:----------|:--------|:--------|
+| **List Conflicted Files** | `git status` | Listed under "Unmerged paths". |
+| **Only the Conflict Names** | `git diff --name-only --diff-filter=U` | Handy for scripting or opening them all in an editor. |
+| **Take One Side** | `git restore --ours <path>` / `--theirs` | Replaces the file with one side's version. Mind the rebase swap. |
+| **Mark Resolved** | `git add <path>` | Stages the resolution. |
+| **Use a Merge Tool** | `git mergetool` | Opens each conflict in a configured three-pane tool. |
+| **Finish** | `git merge --continue` / `git rebase --continue` | Proceeds once every conflict is staged. |
+| **Give Up** | `git merge --abort` / `git rebase --abort` | Restores the pre-operation state. |
+
 ### Rebasing {#rebasing}
 ::: {.subheading}
 Replaying commits onto a new base
@@ -359,36 +659,35 @@ Mechanically, `git rebase main` run from `feature` does four things:
 
 1. **Find the fork.** Git computes the merge base of `feature` and `main`. Every commit on `feature` after that point is a candidate to move.
 2. **Turn commits into patches.** Each of those commits is converted into a diff against its own parent. A commit stores a snapshot, not a change, so this step recovers "what did this commit *do*" from "what did the tree look like".
-3. **Replay the patches.** Git checks out the tip of `main` (in a detached `HEAD`) and applies the patches one at a time, oldest first, writing a new commit for each. This is where conflicts can surface, once per replayed commit rather than once overall.
+3. **Replay the patches.** Git checks out the tip of `main` (in a detached `HEAD`) and applies the patches one at a time, oldest first, writing a new commit for each. This is where conflicts can surface, once per replayed commit rather than once overall ([Resolving Conflicts](#resolving-conflicts)).
 4. **Move the ref.** When the last patch lands, Git points `feature` at the final new commit.
 
-The replayed commits carry the same message, author, and change as the originals, but they are **new commits with new hashes**. They have to be. A commit's hash covers its parent pointer, and every replayed commit has a different parent than the one it was copied from, so even an identical change produces a different hash. This is the whole of what "rewriting history" means, and it is why the rule about never rebasing shared commits ([Interactive Rebasing](#interactive-rebasing)) exists: anyone who already has the old hashes now holds commits your branch no longer contains.
+The replayed commits carry the same message, author, and change as the originals, but they are **new commits with new hashes**. They have to be. A commit's hash covers its parent pointer, and every replayed commit has a different parent than the one it was copied from, so even an identical change produces a different hash. This is the whole of what "rewriting history" means.
 
-The old commits are not destroyed by any of this. They become unreachable, but they stay in the database, the reflog remembers them, and Git leaves a convenience ref named `ORIG_HEAD` pointing at your branch's pre-rebase tip. `git reset --hard ORIG_HEAD` immediately after a rebase undoes it completely ([Recovering Lost Work](#recovering-lost-work)).
+::: {.callout-warning}
+**Never rewrite commits that others have.** Rebasing, amending, and interactive rebasing all replace commits with new ones. If those commits were already pushed to a shared branch, everyone who pulled them now holds commits your branch no longer contains, and their next pull will try to merge the old and new versions together. Rewrite freely on branches only you use; once work is shared, add new commits (or [revert](#reverting)) instead.
+:::
 
-So which should you use? A merge tells the truth about history: two people worked in parallel, and here is the moment their work met. A rebase tells a tidier story: the work happened in sequence, one commit after another. Neither is wrong. The common compromise is to rebase *your own unpublished* work freely to keep it current and readable, and to merge (or squash) when that work lands on a shared branch. Resolving the conflicts a rebase can raise is covered in [Managing Diverged Branches](#managing-diverged-branches).
+The old commits are not destroyed by any of this. They become unreachable, but they stay in the database, the reflog remembers them, and Git leaves a convenience ref named `ORIG_HEAD` pointing at your branch's pre-rebase tip. `git reset --hard ORIG_HEAD` immediately after a rebase undoes it completely ([Recovery](#recovery)).
+
+| Objective | Command | Context |
+|:----------|:--------|:--------|
+| **Rebase onto a Branch** | `git rebase main` | Replays the current branch's unique commits onto `main`. |
+| **Rebase onto the Remote** | `git rebase origin/main` | The usual way to catch up before pushing ([Remotes](#remotes)). |
+| **Transplant a Range** | `git rebase --onto <new> <old> <branch>` | Moves the commits after `<old>` onto `<new>`. |
+| **Continue After a Conflict** | `git rebase --continue` | After staging the resolution. |
+| **Skip This Commit** | `git rebase --skip` | Drops the commit being replayed, e.g. when upstream already has it. |
+| **Give Up** | `git rebase --abort` | Returns the branch to its pre-rebase state. |
+| **Undo a Finished Rebase** | `git reset --hard ORIG_HEAD` | Only valid until the next command that sets `ORIG_HEAD`. |
 
 #### Gallery: A Normal Rebase {#rebase-walkthrough}
 You branched `feature` off `main` and made two commits. Meanwhile, `main` picked up two commits of its own. You want your work to sit on top of the current `main` before opening a pull request.
 
 ```text
-            B---C [feature]
-           /
+        B---C [feature]
+       /
       A---D---E [main]
 ```
-
-::: {.callout-note}
-**`git switch` vs. `git checkout`.** The examples here use `git switch`, which arrived in Git 2.23 alongside `git restore` (see [Modified & Staged Files](#modified-staged-files)) to split up the overloaded `git checkout`. `checkout` did two unrelated jobs, moving `HEAD` and overwriting files, and chose between them based on its arguments; `git checkout foo` meant "switch to branch `foo`" or "discard edits to file `foo`" depending on which happened to exist. `switch` only moves `HEAD`, and it adds a safety rail: it will not land on a bare commit (a detached `HEAD`, where new commits belong to no branch) unless you say `--detach`.
-
-| Intent                         | `checkout`             | `switch`                      |
-|:-------------------------------|:-----------------------|:------------------------------|
-| Go to a branch                 | `git checkout feature` | `git switch feature`          |
-| Create and go to a branch      | `git checkout -b new`  | `git switch -c new`           |
-| Go to a bare commit            | `git checkout a1b2c3d` | `git switch --detach a1b2c3d` |
-| Go back to the previous branch | `git checkout -`       | `git switch -`                |
-
-`checkout` is not deprecated, and older sections of this chapter and most documentation in the wild still use it.
-:::
 
 1. **Switch to the branch you want to move.** A rebase always moves the *current* branch:
    ```bash
@@ -409,7 +708,7 @@ You branched `feature` off `main` and made two commits. Meanwhile, `main` picked
    ```text
    Successfully rebased and updated refs/heads/feature.
    ```
-   If a patch does not apply cleanly, Git stops at that commit and waits for you; the resolve, `git add`, `git rebase --continue` loop is walked through in [Managing Diverged Branches](#managing-diverged-branches).
+   If a patch does not apply cleanly, Git stops at that commit and waits for you to resolve, `git add`, and `git rebase --continue` ([Resolving Conflicts](#resolving-conflicts)).
 4. **Inspect the result.** The history is now a single line:
    ```bash
    git log --oneline --graph
@@ -423,20 +722,73 @@ You branched `feature` off `main` and made two commits. Meanwhile, `main` picked
    ```
    Compare the hashes for `B` and `C` with step 2: same messages, new identities. These are `B'` and `C'`.
    ```text
-                    B'---C' [feature]
-                   /
-      A---D---E [main]
+                   B'---C' [feature]
+                  /
+         A---D---E [main]
    ```
 5. **Integrate.** Because `feature` now sits directly on top of `main`, merging it is a fast-forward. Using `--ff-only` makes that expectation explicit:
    ```bash
    git switch main
    git merge --ff-only feature
    ```
-6. **If `feature` was already pushed**, the remote still holds the old `B` and `C`, and a plain `git push` will be rejected because your branch no longer contains them. Overwrite it deliberately:
+6. **If `feature` was already pushed**, the remote still holds the old `B` and `C`, and a plain `git push` will be rejected because your branch no longer contains them. Overwrite it deliberately with `git push --force-with-lease`, which refuses if someone else has pushed in the meantime ([Fetch, Pull, and Push](#fetch-pull-and-push)).
+
+### Interactive Rebasing
+::: {.subheading}
+Editing history with `rebase -i`
+:::
+
+An ordinary rebase replays your commits unchanged. An interactive rebase hands you the list of commits first, as a text file, and lets you edit the plan: reorder lines, drop commits, combine them, reword their messages, or stop partway to change their content. It is the tool for turning a messy sequence of local commits ("fixed typo", "trying again", "actual fix") into a few clean, logical units *before* anyone else sees them. Everything in the [rewriting warning](#rebasing) applies doubly here.
+
+| Command  | Effect                                                                                     |
+|:---------|:-------------------------------------------------------------------------------------------|
+| `pick`   | Keep the commit as it is.                                                                  |
+| `reword` | Keep the content, but stop to edit the message.                                            |
+| `edit`   | Stop after applying the commit so you can change its content, split it, or amend it.      |
+| `squash` | Meld into the *previous* commit, combining both messages in the editor.                    |
+| `fixup`  | Meld into the *previous* commit, discarding this commit's message.                         |
+| `drop`   | Remove the commit entirely. Deleting the line does the same.                               |
+| `exec`   | Run a shell command at this point; the rebase stops if it fails (e.g. `exec make test`).   |
+
+#### Gallery: Cleaning Up Local Commits
+You have made four commits locally, but the middle two are fixes to the first that clutter the project log.
+
+1. **Launch the interactive editor** for the last four commits:
    ```bash
-   git push --force-with-lease
+   git rebase -i HEAD~4
    ```
-   `--force-with-lease` overwrites the remote branch only if it still points where you last saw it. If a collaborator pushed in the meantime, the push fails instead of silently erasing their commit, which plain `--force` would do.
+2. **Read the instruction list.** Commits appear oldest first, the reverse of `git log`:
+   ```text
+   pick a1b2c3d Initial data ingestion script
+   pick e5f6a7b Fix broken file path handling
+   pick c9d0e1f Typo correction in headers
+   pick 3a4b5c6 Complete visualization pipeline
+   ```
+3. **Edit the plan** to fold the two fixes into the commit they fix:
+   ```text
+   pick a1b2c3d Initial data ingestion script
+   fixup e5f6a7b Fix broken file path handling
+   fixup c9d0e1f Typo correction in headers
+   pick 3a4b5c6 Complete visualization pipeline
+   ```
+4. **Save and close.** Git applies `a1b2c3d`, folds the next two commits into it, keeping only its message, and then replays `3a4b5c6`. Your history is now two clean commits, both with new hashes.
+
+#### Fixups Planned in Advance
+If you know when you make a fix which earlier commit it belongs to, tell Git then and skip the manual editing later:
+
+```bash
+git commit --fixup=a1b2c3d
+git rebase -i --autosquash main
+```
+
+`--fixup` writes a commit whose message is `fixup! Initial data ingestion script`. `--autosquash` recognizes that prefix, moves the commit directly under its target, and marks it `fixup` in the plan, so you only need to save the editor. Setting `rebase.autoSquash true` makes this the default.
+
+### Squashing
+::: {.subheading}
+Collapsing a branch into one commit
+:::
+
+Many teams want each feature to land on `main` as a single commit, regardless of how many commits it took to build. There are three ways to get there, and they differ in what they leave behind.
 
 #### Gallery: Squashing a Branch onto a New Branch {#squash-to-new-branch}
 Your `working` branch is a milestone's worth of commits: real progress interleaved with "wip", "fix typo", and "try again". You want that work as a single commit on a fresh branch, while leaving `working` exactly as it is in case you need the fine-grained history later.
@@ -478,7 +830,7 @@ Your `working` branch is a milestone's worth of commits: real progress interleav
       A---B---S [working-squashed]
 ```
 
-Notice what did *not* happen: `working` was never touched, no hash was rewritten, and nothing needs force-pushing. The squash is purely additive. That safety comes with a consequence, though. Because `S` has a single parent, the graph has no record that it came from `working`, so `git branch -d working` will refuse with "not fully merged" (the same effect described in the squash-merge callout under [Branches](#branches)). When you are done with the original, `git branch -D` it.
+Notice what did *not* happen: `working` was never touched, no hash was rewritten, and nothing needs force-pushing. The squash is purely additive. That safety comes with a consequence, though. Because `S` has a single parent, the graph has no record that it came from `working`, so `git branch -d working` will refuse with "not fully merged" (see [Deleting Branches](#deleting-branches)). When you are done with the original, `git branch -D` it.
 
 The same single-commit result can be reached two other ways. Both rewrite the branch they run on, so do them on a copy (`git switch -c working-squashed working`) if you want to keep the original:
 
@@ -488,182 +840,289 @@ The same single-commit result can be reached two other ways. Both rewrite the br
 | **Interactive rebase**       | `git rebase -i main`, then `fixup` all but the first  | Lets you keep *some* commits separate. See [Interactive Rebasing](#interactive-rebasing). |
 | **Soft reset to the fork**   | `git reset --soft $(git merge-base main working)`     | Uncommits everything since the fork, leaving it staged. Fast, but rewrites the branch. |
 
-## Managing Diverged Branches
-::: {.subheading}
-Divergence Architecture: `merge` vs. `rebase`
+### Merge or Rebase?
+Both commands leave your branch containing the other branch's work, and the final snapshot is usually identical. What differs is the story the history tells.
+
+- **A merge tells the truth.** Two people worked in parallel, and here is the moment their work met. Nothing is rewritten, so it is always safe on shared branches. The cost is topology: a busy repository merged constantly turns `git log --graph` into "train tracks" of interleaved lines and merge bubbles.
+- **A rebase tells a tidier story.** The work appears to have happened in sequence, one commit after another, which makes the log easy to read and `git bisect` easy to run ([Hunting a Regression](#hunting-a-regression)). The cost is that it rewrites commits, so it is only safe on work nobody else has.
+
+Neither is wrong, and the common compromise uses each where its cost is zero: rebase *your own unpublished* work freely to keep it current and readable, then merge (or squash) when that work lands on a shared branch.
+
+::: {.see-more}
+- [git-merge documentation](https://git-scm.com/docs/git-merge){target="_blank" rel="noopener noreferrer"}
+- [git-rebase documentation](https://git-scm.com/docs/git-rebase){target="_blank" rel="noopener noreferrer"}
+- [Pro Git, 3.6: Rebasing](https://git-scm.com/book/en/v2/Git-Branching-Rebasing){target="_blank" rel="noopener noreferrer"}
 :::
 
-Branches diverge when your local branch and its remote counterpart (or a base branch like `main`) both receive unique commits after their last common ancestor.
-
-```
-          B---C [feature] (Your Local Branch)
-         /
-    A---D---E [main] (Remote / Shared Branch)
-```
-
-To integrate changes from `main` into `feature`, you have two structural options:
-
-- **Explicit Merge (`git merge`):** Creates a non-destructive, multi-parent merge commit (`F`). Preserves historical reality but introduces non-linear topology ("train tracks").
-- **Rebase (`git rebase`):** Rewrites history by moving the entire sequence of your local commits (`B`, `C`) to the tip of the target branch (`E`). This creates new commits (`B'`, `C'`) with identical content but new hashes, yielding a perfectly linear history.
-
-```
-                B'---C' [feature] (Rewritten History)
-               /
-    A---D---E [main]
-```
-
-### Finding Where Two Branches Diverged
+## Remotes
 ::: {.subheading}
-The fork in the road
+Sharing history between repositories
 :::
 
-Before you can integrate divergent branches, it helps to answer a prior question: *where did they split?* That commit, their most recent common ancestor (commit `A` in the diagrams above), is what `git merge-base` finds.
+Everything so far has happened in one repository. Collaboration in Git is the act of exchanging objects and refs between repositories, and because every clone is a complete repository, there is no client and server in the data model, only peers. A **remote** is simply a named URL for another repository, plus a rule for where to record what you learn about it.
+
+Git keeps exactly two kinds of network operation: `fetch`, which copies objects and refs *in*, and `push`, which copies them *out*. Everything else (`log`, `diff`, `merge`, `rebase`) works on local data. This separation is the most important fact about remotes, and the source of the most common confusion about them.
+
+### Clones and Remotes
+`git clone <url>` creates a new repository, adds a remote named `origin` pointing at the URL, fetches every object, creates a remote-tracking branch for each of the source's branches, and checks out the default branch with its upstream set. `origin` has no special meaning; it is only the default name. A fork workflow commonly adds a second remote, conventionally `upstream`, for the original project.
 
 ```bash
-git merge-base main feature      # the commit where the two diverged
+git clone https://github.com/example/project.git
+cd project
+git remote add upstream https://github.com/original/project.git
+git remote -v
+```
+```text
+origin    https://github.com/example/project.git (fetch)
+origin    https://github.com/example/project.git (push)
+upstream  https://github.com/original/project.git (fetch)
+upstream  https://github.com/original/project.git (push)
 ```
 
-From there, two cousins answer "what's different?":
-
-| Command                                | What it gives you                                                    |
-|:---------------------------------------|:---------------------------------------------------------------------|
-| `git merge-base A B`                   | The single best common ancestor: the fork in the road.               |
-| `git merge-base --all A B`             | *All* common ancestors, for criss-crossed merge histories.           |
-| `git log --oneline A..B`               | Commits on `B` but not `A` (everything after the fork, on B's side). |
-| `git log --oneline --left-right A...B` | Both sides at once: `<` is unique to `A`, `>` unique to `B`.         |
-
-::: {.callout-note}
-**Two dots vs. three.** `A..B` means "reachable from B but not A." `A...B` (symmetric difference) means "reachable from one but not both", and the **merge-base is exactly the point where the three-dot range stops.** That's why finding the fork and listing the divergence are the same idea viewed from two angles.
-:::
-
-### Reference & Commands
-| Objective              | Command                                       | Structural Impact                                                                |
-|:-----------------------|:----------------------------------------------|:---------------------------------------------------------------------------------|
-| **Standard Merge**     | `git merge main`                              | Creates a merge commit; preserves chronological branch context.                  |
-| **Linear Rebase**      | `git rebase main`                             | Replays local commits sequentially on top of target branch base.                 |
-| **Abort Operations**   | `git merge --abort` <br> `git rebase --abort` | Halts execution and restores the index and working tree to pre-operation states. |
-| **Conflict Discovery** | `git status`                                  | Lists unmerged paths requiring manual intervention.                              |
-
-### Tutorial
+### Remote-Tracking Branches
 ::: {.subheading}
-Resolving Divergence with Minimal Friction
+Your last snapshot of somebody else's refs
 :::
 
-When your local branch cannot be pushed because the remote tracking branch has new work, use a rebase-driven alignment to avoid creating unnecessary merge loops.
+When you fetch, Git does not touch your branches. It records the remote's branch positions in **remote-tracking branches** named `origin/main`, `origin/feature`, and so on, stored under `.git/refs/remotes/`. You cannot commit to them; they move only when you fetch. Think of them as a cached photograph of the remote, accurate as of your last fetch and no later.
 
-1. **Fetch current upstream state** without shifting your HEAD pointer:
+Each local branch can have an **upstream**: the remote-tracking branch it is compared against and that `pull` and `push` use by default. With an upstream set, `git status` and `git branch -vv` report how far ahead and behind you are, and the shorthand `@{u}` names the upstream in any command.
+
+```bash
+git branch -vv
+```
+```text
+* main     3a1f9e0 [origin/main: ahead 2, behind 1] docs(git): restructure
+  feature  1d9450a [origin/feature] C: parser tests
+  old-idea 7c2e1a4 [origin/old-idea: gone] spike: try a trie
+```
+
+`gone` means the branch was deleted on the remote and your fetch with pruning noticed ([Pruning Stale Refs](#pruning-stale-refs)).
+
+::: {.callout-warning}
+**"Up to date" means "up to date with your last fetch."** `git status` saying "Your branch is up to date with 'origin/main'" compares against the local remote-tracking branch, not the server. If a colleague pushed an hour ago and you have not fetched since, Git does not know. Run `git fetch` before trusting the ahead/behind count.
+:::
+
+### Fetch, Pull, and Push
+`git fetch` is always safe: it downloads new objects and updates remote-tracking branches, and never changes your branches, index, or working tree. After a fetch you can inspect what arrived before deciding what to do with it.
+
+```bash
+git fetch origin
+git log --oneline HEAD..origin/main      # incoming: on the remote, not here
+git log --oneline origin/main..HEAD      # outgoing: here, not on the remote
+```
+
+`git pull` is a convenience that runs `git fetch` and then integrates the upstream into your current branch, either by merging (the historical default) or by rebasing. If your branch has diverged and you merge, every pull leaves a merge commit that records nothing but "I was behind", which is the main source of noisy history in shared repositories. Recent versions of Git stop and ask you to choose a strategy rather than guess, and the usual choice for personal work is to rebase:
+
+```bash
+git config --global pull.rebase true     # pull = fetch + rebase
+```
+
+`git push` sends your commits to the remote and asks it to move a branch. The remote accepts only a fast-forward: if its branch has commits yours lacks, the push is rejected, and you must fetch and integrate first. After a rebase or amend your branch has *replaced* commits the remote holds, so a push needs force.
+
+::: {.callout-warning}
+**Prefer `--force-with-lease` to `--force`.** Plain `--force` overwrites the remote branch unconditionally, silently discarding anything a collaborator pushed since your last fetch. `--force-with-lease` overwrites it only if it still points where your remote-tracking branch says it does; if someone pushed in the meantime, the push fails instead. One subtlety: a background fetch (some editors run them) updates your remote-tracking branch without you looking, which defeats the check. Adding `--force-if-includes` closes that gap by also requiring that the remote tip is somewhere in your branch's reflog.
+:::
+
+| Objective | Command | Context |
+|:----------|:--------|:--------|
+| **Copy a Repository** | `git clone <url>` | Full history; sets up `origin` and the default branch. |
+| **List Remotes** | `git remote -v` | Names and URLs. |
+| **Add a Remote** | `git remote add <name> <url>` | E.g. `upstream` for the project you forked. |
+| **Download Without Merging** | `git fetch` | Updates remote-tracking branches only. Always safe. |
+| **Fetch All Remotes** | `git fetch --all --prune` | Every remote, discarding refs deleted upstream. |
+| **Fetch and Integrate** | `git pull` | `fetch` plus `merge` or `rebase`, per `pull.rebase`. |
+| **Pull by Rebasing** | `git pull --rebase` | Replays your local commits on top of the upstream. |
+| **Publish a New Branch** | `git push -u origin <branch>` | Pushes and sets the upstream so later pushes need no arguments. |
+| **Push** | `git push` | Fast-forwards the upstream branch to your tip. |
+| **Overwrite After a Rewrite** | `git push --force-with-lease` | Refuses if the remote moved since you last fetched. |
+| **See Unpushed Commits** | `git log @{u}..` | Commits on your branch not yet on its upstream. |
+| **See Tracking State** | `git branch -vv` | Each branch's upstream and ahead/behind count. |
+
+Setting `push.autoSetupRemote true` makes a plain `git push` on a new branch create the upstream automatically, removing the need for `-u`.
+
+### Pruning Stale Refs
+::: {.subheading}
+Remote-tracking branches that outlive their branches
+:::
+
+When a branch is deleted on the server (typically after its pull request merges), your remote-tracking branch for it lingers indefinitely, because a fetch adds and updates refs but by default never removes them. Pruning removes them. Your *local* branch of the same name is untouched; deleting that is your decision ([Deleting Branches](#deleting-branches)).
+
+| Objective                  | Command                           | Context                                                       |
+|:---------------------------|:----------------------------------|:--------------------------------------------------------------|
+| **Drop Stale Remote Refs** | `git fetch --prune`               | Removes `origin/*` refs for branches deleted on the server.   |
+| **Prune Automatically**    | `git config --global fetch.prune true` | Makes every fetch prune.                                 |
+| **Prune Without Fetching** | `git remote prune origin`         | Same cleanup, no download of new objects.                     |
+| **Find Orphaned Locals**   | `git branch -vv \| grep ': gone]'` | Local branches whose upstream has been deleted.              |
+| **Delete a Remote Branch** | `git push origin --delete <name>` | Removes the branch on the server itself.                      |
+
+### Gallery: Catching Up with a Moved Remote
+You try to push your local `main` and the remote rejects it because a collaborator has pushed new work. Rather than merging (and leaving a "merge origin/main into main" commit in shared history), you replay your commits on top of theirs.
+
+1. **Fetch the current upstream** without touching your branch:
    ```bash
    git fetch origin
    ```
-2. **Initiate the rebase** on top of the updated remote branch (e.g., `main`):
+2. **Look at both sides** of the divergence:
+   ```bash
+   git log --oneline --left-right HEAD...origin/main
+   ```
+   ```text
+   < 3a1f9e0 docs(git): restructure chapter
+   > 8b2d4c1 fix(build): pin quarto version
+   ```
+   `<` is yours, `>` is theirs.
+3. **Rebase onto the remote branch:**
    ```bash
    git rebase origin/main
    ```
-3. **Handle Conflicts Immediately:** If Git pauses due to conflicting edits, it will leave the markers (`<<<<<<<`, `=======`, `>>>>>>>`) directly in your source files.
-   - Open the affected file.
-   - The top block (between `HEAD` and `=======`) represents the upstream state from `main`.
-   - The bottom block (between `=======` and your commit hash) represents your local changes.
-   - Edit the file to unify the logic, removing all conflict markers.
-4. **Stage and Progress:** Do *not* run a new commit command. Stage the resolved assets and instruct the rebase engine to proceed to your next commit:
+   Steps 1 and 3 together are exactly what `git pull --rebase` does.
+4. **Resolve any conflicts.** If Git pauses, edit the conflicted files, remembering that during a rebase the top block is the upstream code and the bottom block is your commit ([Resolving Conflicts](#resolving-conflicts)). Then stage and continue; do *not* run `git commit` yourself:
    ```bash
    git add path/to/resolved_file.qmd
    git rebase --continue
    ```
-
-## Interactive Rebasing
-::: {.subheading}
-History Sanitization with `rebase -i`
-:::
-
-Interactive rebasing provides precise control over local commits *before* sharing them with an upstream repository. It allows you to clean up erratic commit history ("fixed typo", "trying again", "actual fix") into clean, logical semantic units.
-
-> **Absolute Rule:** Never interactively rebase commits that have already been pushed to a public or shared repository. Rewriting shared history invalidates the commit hashes of your collaborators, breaking their downstream trees.
-
-### Reference & Commands
-| Sub-Command / Action | Syntax in Instruction Sheet | Functional Mechanics                                                                       |
-|:---------------------|:----------------------------|:-------------------------------------------------------------------------------------------|
-| **pick**             | `pick <hash> <message>`     | Retains the commit exactly as it is.                                                       |
-| **reword**           | `reword <hash> <message>`   | Retains the commit content but opens an editor to rewrite the log message.                 |
-| **edit**             | `edit <hash> <message>`     | Halts execution at this commit to allow modification of file contents.                     |
-| **squash**           | `squash <hash> <message>`   | Melds the commit content into the *previous* commit, combining log messages.               |
-| **fixup**            | `fixup <hash> <message>`    | Melds the commit content into the *previous* commit, discarding this commit's log message. |
-| **drop**             | `drop <hash> <message>`     | Removes the commit entirely from the branch history.                                       |
-
-### Tutorial
-::: {.subheading}
-Cleaning Up Your Local Commits
-:::
-
-Assume you have made 4 commits locally, but the middle two are intermediate fixes that clutter the project log.
-
-1. **Launch the interactive editor** targeting the last 4 commits on your current branch:
+5. **Push.** Your commits now sit on top of the remote's, so this is an ordinary fast-forward push with no force required:
    ```bash
-   git rebase -i HEAD~4
+   git push
    ```
-2. **Analyze the instruction list:** An editor window will open showing your commits chronologically from top to bottom (the reverse of `git log`).
-   ```text
-   pick a1b2c3d Initial data ingestion script
-   pick e5f6g7h Fix broken file path handling
-   pick i9j0k1l Typo correction in headers
-   pick m3n4o5p Complete visualization pipeline
-   ```
-3. **Modify the operations:** Change the instructions to consolidate the intermediate commits into the primary ingestion script.
-   ```text
-   pick a1b2c3d Initial data ingestion script
-   fixup e5f6g7h Fix broken file path handling
-   fixup i9j0k1l Typo correction in headers
-   pick m3n4o5p Complete visualization pipeline
-   ```
-4. **Save and Close** the editor. Git will sequentially apply `a1b2c3d`, merge the structural changes of the next two commits directly into it without changing its intent, and then apply `m3n4o5p`. Your history is now condensed into two pristine commits.
 
-## Git Submodules
-::: {.subheading}
-Pointers to External Repositories
+::: {.see-more}
+- [Pro Git, 2.5: Working with Remotes](https://git-scm.com/book/en/v2/Git-Basics-Working-with-Remotes){target="_blank" rel="noopener noreferrer"}
+- [Pro Git, 3.5: Remote Branches](https://git-scm.com/book/en/v2/Git-Branching-Remote-Branches){target="_blank" rel="noopener noreferrer"}
+- [git-push documentation](https://git-scm.com/docs/git-push){target="_blank" rel="noopener noreferrer"}
 :::
 
-A Git submodule is a fully independent Git repository embedded within a subdirectory of a parent ("superproject") repository. Crucially, the parent repository does not track the file contents of the submodule. Instead, it tracks exactly two things:
-
-1. The **submodule path** and its source URL (recorded in a `.gitmodules` file).
-2. A **gitlink entry**: a specific, fixed commit hash pointing to the exact state of the submodule repository.
-
-### Reference & Commands
-| Objective                          | Command                                   | Scope                                                                                        |
-|:-----------------------------------|:------------------------------------------|:---------------------------------------------------------------------------------------------|
-| **Clone Parent with Submodules**   | `git clone --recurse-submodules <url>`    | Clones the superproject and automatically checks out all internal submodules.                |
-| **Initialize Existing Submodules** | `git submodule update --init --recursive` | Configures and fetches data for submodules if cloned without the recursive flag.             |
-| **Check Submodule Status**         | `git submodule status`                    | Displays current active hashes of submodules; a leading `-` indicates uninitialized state.   |
-| **Pull Submodule Changes**         | `git submodule update --remote --merge`   | Fetches the newest modifications from the remote tracking branch specified in `.gitmodules`. |
-
-### Tutorial
+## Investigation
 ::: {.subheading}
-Resolving Out-of-Sync Submodules
+Searching a snapshot, and searching history
 :::
 
-A common point of failure occurs when a collaborator updates a submodule reference on a remote branch, and your local workspace falls out of sync after a pull, resulting in modified dirty working directories.
+Investigation in Git falls into two fundamentally different activities, and confusing them is the source of most frustration. The first is **searching a single snapshot**: "where, in the code as it exists *right now*, does this function live?" The second is **searching across history**: "*when*, across the thousands of snapshots in my object database, did this line appear, change, or vanish?" The working tree is a single point in time; history is the entire graph of commits behind it. Different questions, different tools. The subsections below are ordered from the gentlest (walking the timeline) to the most surgical (binary-searching the graph for a regression).
 
-1. **Pull the latest parent commits:**
-   ```bash
-   git pull origin main
-   ```
-2. Running `git status` may show the submodule directory as modified or untracked because your local pointer has moved in history, but the physical files in that directory haven't shifted yet.
-3. **Synchronize the physical files** to match the precise commit hash expected by the parent project:
-   ```bash
-   git submodule update --init --recursive
-   ```
-4. **Making edits inside a submodule:** If you need to make changes to the submodule library itself:
-   - Change into the submodule directory: `cd path/to/submodule`.
-   - Check out an active branch (submodules default to a "detached HEAD" state): `git checkout main`.
-   - Stage, commit, and push your changes *within* the submodule repository first.
-   - Return to the parent repository (`cd ..`) and commit the new submodule pointer change so the superproject links to your new work.
-
-## Scrub-a-Dub
+### Exploring History
 ::: {.subheading}
-Cleanup: putting the working tree back the way you found it
+`git log` and `git show`
+:::
+
+Everything here is built on a single command, `git log`, which is simply a walk over the parent pointers introduced earlier. Each commit object stores the hash of its parent ([Commits](#commit-objects)); `git log` starts at `HEAD` and follows those pointers backwards, printing each commit it visits. That is the entire mechanism. Every flag below is just a filter applied to that walk: `--author` discards commits whose author field doesn't match, `--since` discards commits outside a time window, and `-- <file_path>` discards commits whose snapshot didn't change that path. Because it is a graph walk and not a flat list, `--graph` can draw the branch and merge topology directly, and `--all` starts the walk from *every* ref rather than just `HEAD`.
+
+| Objective                  | Command                            | Purpose / Context                                                               |
+|:---------------------------|:-----------------------------------|:--------------------------------------------------------------------------------|
+| **Visual History**         | `git log --oneline --graph --all`  | Displays a compact, visual representation of all branches, merges, and commits. |
+| **Files Changed**          | `git log --stat`                   | Adds a per-file summary of insertions and deletions to each commit.             |
+| **Full Diffs**             | `git log -p`                       | Shows each commit's patch inline.                                               |
+| **Filter by Author**       | `git log --author="Name"`          | Restricts the history to commits made by a specific person.                     |
+| **Filter by Date**         | `git log --since="2 weeks ago"`    | Restricts the history to a specific timeframe (e.g., `--since`, `--until`).     |
+| **Filter by File**         | `git log -- <file_path>`           | Shows only the commits that modified a specific file or directory.              |
+| **Search Commit Messages** | `git log --grep="fix memory leak"` | Filters the walk to commits whose *log message* matches the pattern.            |
+| **Inspect a Commit**       | `git show <hash>`                  | Displays the log message and full diff of exactly what changed in that commit.  |
+| **View an Old File**       | `git show <hash>:<path>`           | Prints a file as it existed in any commit, without checking it out.            |
+
+::: {.callout-note}
+`--grep` searches the commit *message*, the human prose you wrote. This is a different axis entirely from `-S` and `-G` in [Tracing Code Through History](#advanced-code-tracing) below, which search the *content of the diff* (the code itself). "Find the commit where someone mentioned the leak" versus "find the commit where the leaking line actually changed" are distinct questions, and Git gives you a distinct flag for each.
+:::
+
+### Searching the Working Tree
+::: {.subheading}
+`git grep` vs. the system `grep`
+:::
+
+This is the "single snapshot" half of investigation, and it is worth being explicit about why a dedicated tool exists. You could run the ordinary system `grep -r` over your project folder, but it has no idea what Git is tracking: it will descend into `node_modules`, dredge up build artifacts, and search files you have told Git to ignore. `git grep` searches only the contents Git knows about, which makes it both faster (it consults the index rather than walking every file on disk) and cleaner (tracked files only, so ignored files never appear). Critically, it can also search any *past* snapshot without touching your working directory: by naming a commit or tag, you ask Git to decompress that historical tree and search it in place, while your checked-out files stay exactly as they are.
+
+| Objective                  | Command                              | Purpose / Context                                                                         |
+|:---------------------------|:-------------------------------------|:------------------------------------------------------------------------------------------|
+| **Search Current Code**    | `git grep "pattern"`                 | Searches all tracked files in the working tree.                                           |
+| **Show Line Numbers**      | `git grep -n "pattern"`              | Prepends the line number to each match for direct navigation.                             |
+| **Search a Past Snapshot** | `git grep "pattern" <commit_or_tag>` | Searches the content of any historical commit or tag without checking it out.             |
+| **Count Matches per File** | `git grep -c "pattern"`              | Reports how many times the pattern appears in each file rather than the lines themselves. |
+
+### Tracing Code Through History {#advanced-code-tracing}
+::: {.subheading}
+Querying the commit graph by content
+:::
+
+This is the "across history" half of investigation, and it leans entirely on the structure from [Anatomy of a Repository](#anatomy-of-a-repository). Because Git stores full snapshots linked by parent pointers rather than a flat changelog, you are not searching a list, you are traversing a **directed acyclic graph** (DAG): directed because parent pointers run one way (backwards in time), acyclic because a commit can never be its own ancestor. The tools below query that graph by *content transformation*. Rather than asking "what is in this commit", they ask "between a commit and its parent, did this string's count change, did this regex appear in the diff, did this specific line get rewritten?" That comparison against the parent is what lets you pinpoint the exact moment a piece of code came into being.
+
+The two "pickaxe" variants are easy to confuse, so the distinction is worth stating plainly. `-S` is a *counting* search: it flags a commit only when the number of occurrences of your string differs from the parent, which answers "where was this added or removed?" `-G` is a *content* search: it flags any commit whose diff has an added or removed line matching your regex, even if the total count is unchanged, which answers "where was a line containing this touched at all?" Reach for `-S` to find an introduction or deletion; reach for `-G` to catch a modification that `-S` would miss because the line was edited rather than added.
+
+| Objective                          | Command                                | Purpose / Context                                                                                                  |
+|:-----------------------------------|:---------------------------------------|:-------------------------------------------------------------------------------------------------------------------|
+| **Find String Addition/Removal**   | `git log -S "search_string" --oneline` | Locates commits where the count of the string changed (the "pickaxe" search).                                      |
+| **Find String Regular Expression** | `git log -G "regex_pattern" -p`        | Locates commits where an added or removed diff line matches the pattern, even if the count is unchanged.           |
+| **Track Line History Range**       | `git log -L <start>,<end>:<file_path>` | Traces the evolution of specific line ranges across time.                                                          |
+| **Trace File Rename History**      | `git log --follow -- <file_path>`      | Keeps following a file across renames (which Git [infers](#staging), not records).                                 |
+| **Inspect Line Ancestry**          | `git blame -w -M <file_path>`          | Displays author and commit hash for each line, ignoring whitespace (`-w`) and moving lines within the file (`-M`). |
+| **Blame Past a Noise Commit**      | `git blame <commit>^ -- <file_path>`   | Re-runs blame against the *parent* of a known formatting commit, skipping it to reveal the real author beneath.    |
+
+#### Gallery: Tracking the Origins of Code
+When a standard `git blame` shows a generic "Refactor formatting" commit instead of the actual author of the logic, the file's ancestry must be traced backwards.
+
+1. **Locate the line range** of interest in your file (e.g., lines 45 through 60 in `analysis.qmd`).
+2. **Run the line-log search** to filter the DAG down to only modifications affecting those lines:
+   ```bash
+   git log -L 45,60:analysis.qmd --oneline
+   ```
+3. **Identify the root commit** at the bottom of this generated log.
+4. If the code was introduced from another file entirely, run a **pickaxe search** using a signature keyword or definition from that snippet across the whole history:
+   ```bash
+   git log -S "void calculate_weights" -p --raw
+   ```
+
+If `git blame` keeps stopping at the same formatting commit, blame its parent instead to step past the noise and find the commit that actually wrote the logic:
+
+```bash
+git blame <formatting_commit>^ -- analysis.qmd
+```
+
+For formatting commits that recur, list their hashes in a file and point blame at it permanently with `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+
+### Hunting a Regression
+::: {.subheading}
+`git bisect`
+:::
+
+The tools above find *where code lives*; `git bisect` finds *which commit broke something*, and it is the most powerful investigation tool Git offers. The insight is that your history is an ordered sequence: somewhere along the chain of commits there is a transition from "working" to "broken", and you want the single commit where that flip happened. Checking every commit one by one is linear, but because the commits are ordered, you can binary-search them instead. Tell Git one commit that is known **good** and one that is known **bad**, and it checks out the commit halfway between them. You test it and report `good` or `bad`; Git discards the half that cannot contain the transition and bisects again. A history of a thousand commits collapses to roughly ten tests.
+
+| Objective                | Command                                        | Purpose / Context                                                              |
+|:-------------------------|:-----------------------------------------------|:-------------------------------------------------------------------------------|
+| **Begin a Hunt**         | `git bisect start`                             | Enters bisect mode, ready to receive the boundary commits.                     |
+| **Mark the Boundaries**  | `git bisect bad` <br> `git bisect good <hash>` | Declares the current commit broken and an older commit known to work.          |
+| **Report a Test Result** | `git bisect good` / `git bisect bad`           | Reports the checked-out midpoint, prompting Git to narrow the range further.   |
+| **Skip a Commit**        | `git bisect skip`                              | For a midpoint that cannot be tested (e.g. it does not build).                 |
+| **Automate the Search**  | `git bisect run <test_command>`                | Runs a script at each step, using its exit code to mark commits automatically. |
+| **End the Hunt**         | `git bisect reset`                             | Restores `HEAD` to where you started before the bisect began.                  |
+
+When the bug can be detected by a command, let Git do the whole search. The script's exit status is the verdict: 0 means good, 125 means skip, and any other value from 1 to 127 means bad.
+
+```bash
+git bisect start HEAD v1.4        # bad first, then good
+git bisect run make test
+```
+```text
+...
+b2813e7 is the first bad commit
+commit b2813e7
+    D: fix build
+git bisect reset
+```
+
+Bisection is the strongest practical argument for a history of small commits that each build and pass their tests: it is what makes every midpoint testable and every answer precise.
+
+::: {.see-more}
+- [git-log documentation](https://git-scm.com/docs/git-log){target="_blank" rel="noopener noreferrer"}
+- [gitrevisions: specifying commits and ranges](https://git-scm.com/docs/gitrevisions){target="_blank" rel="noopener noreferrer"}
+- [git-bisect documentation](https://git-scm.com/docs/git-bisect){target="_blank" rel="noopener noreferrer"}
+:::
+
+## Cleaning
+::: {.subheading}
+Scrub-a-dub: putting the working tree back the way you found it
 :::
 
 Things don't always go as planned. You went down a path of no return and are seeking the comfort of the last commit. Or maybe the commit before it. Or maybe you've littered your project with temporary build artifacts and they are no longer welcome. Git, the beautiful beast, almost never deletes anything that has been committed. Each commit is a place we can visit, and if we like it there we can move `HEAD` to that commit.
 
-The trick to cleanup is realizing there is no single "clean" command, and there shouldn't be. Recall the three trees from [The Anatomy of a Git Repository](#the-anatomy-of-a-git-repository): the working directory, the index, and the commit history. A mess can live in any one of them, or in all three at once, and the command you need depends entirely on which tree is holding the garbage. "Undo my last commit" and "delete these scratch files" feel like the same impulse when you are annoyed, but they touch completely different machinery. Sort the mess by tree first and the command falls out on its own.
+The trick to cleanup is realizing there is no single "clean" command, and there shouldn't be. Recall the [three trees](#the-three-trees): the working directory, the index, and the commit history. A mess can live in any one of them, or in all three at once, and the command you need depends entirely on which tree is holding the garbage. "Undo my last commit" and "delete these scratch files" feel like the same impulse when you are annoyed, but they touch completely different machinery. Sort the mess by tree first and the command falls out on its own.
 
 ```{mermaid}
 flowchart TD
@@ -679,17 +1138,18 @@ flowchart TD
     I -->|Disk bloat| K["<code>git gc</code>"]
 ```
 
+This section covers the left side of the map, content that was never committed. Whole commits are the subject of [Reverting](#reverting); stale branches are covered under [Deleting Branches](#deleting-branches) and [Pruning Stale Refs](#pruning-stale-refs), and disk bloat under [Housekeeping](#housekeeping).
+
 ::: {.callout-warning}
 **Know which half of the map you are on.** Everything Git has committed is recoverable. The commit objects sit in the database for weeks after you "delete" them, and the reflog knows their addresses. But `git clean` and `git restore` operate on content Git *never recorded*: untracked files and uncommitted edits have no blob in the object database, so there is nothing to recover them from. Those two commands are ordinary file deletion wearing a Git costume. This is why the dry run below is a habit worth building rather than a courtesy.
 :::
 
-### Reference & Commands
-#### Untracked Files
+### Untracked Files
 ::: {.subheading}
 `git clean`
 :::
 
-`git clean` is deliberately hard to fire by accident. It refuses to do anything without `-f`, because unlike almost every other Git command it cannot be undone. Two of its flags account for most of the confusion, and they differ only in case. Lowercase `-x` *adds* ignored files to the normal sweep, so `-fdx` takes untracked files and build artifacts together. Uppercase `-X` *restricts* the sweep to only ignored files, leaving anything untracked-but-not-ignored alone. For a Quarto project, `-fdX` is the gentle one: it clears `_site/` and `.quarto/` while your un-added draft survives.
+`git clean` is deliberately hard to fire by accident. It refuses to do anything without `-f`, because unlike almost every other Git command it cannot be undone. Two of its flags account for most of the confusion, and they differ only in case. Lowercase `-x` *adds* [ignored files](#ignoring-files) to the normal sweep, so `-fdx` takes untracked files and build artifacts together. Uppercase `-X` *restricts* the sweep to only ignored files, leaving anything untracked-but-not-ignored alone. For a Quarto project, `-fdX` is the gentle one: it clears `_site/` and `.quarto/` while your un-added draft survives.
 
 | Objective                      | Command                      | Context                                                            |
 |:-------------------------------|:-----------------------------|:-------------------------------------------------------------------|
@@ -702,12 +1162,12 @@ flowchart TD
 | **Spare a Pattern**            | `git clean -fd -e <pattern>` | Excludes a pattern from this run without touching `.gitignore`.    |
 | **Limit to a Subtree**         | `git clean -fd <path>`       | Scopes the sweep to one directory.                                 |
 
-#### Modified & Staged Files
+### Modified and Staged Files {#modified-staged-files}
 ::: {.subheading}
 `git restore`
 :::
 
-`git restore` arrived in Git 2.23 to split the wildly overloaded `git checkout` into two honest verbs: `git switch` for moving between branches, `git restore` for putting file contents back. The older spellings still work and you will meet them constantly in older documentation, so both are listed here. The mental model is simple once you name the source: `git restore <path>` copies the file *out of the index* into your working tree, while `--staged` copies *out of HEAD* into the index. Naming both flags does both hops at once.
+`git restore` arrived in Git 2.23 to split the overloaded `git checkout` into two honest verbs: `git switch` for moving between branches ([Creating and Switching](#creating-and-switching)), `git restore` for putting file contents back. The mental model is simple once you name the source: `git restore <path>` copies the file *out of the index* into your working tree, while `--staged` copies *out of HEAD* into the index. Naming both flags does both hops at once.
 
 | Objective                       | Command                                  | Context                                                                   |
 |:--------------------------------|:-----------------------------------------|:--------------------------------------------------------------------------|
@@ -718,61 +1178,12 @@ flowchart TD
 | **Discard Hunk by Hunk**        | `git restore -p <path>`                  | Interactive. Keep some edits, drop others.                                |
 | **Restore from Another Commit** | `git restore --source=HEAD~2 <path>`     | Pulls one file's content out of history, leaving HEAD alone.              |
 
-#### Commits
-::: {.subheading}
-`git reset` and `git revert`
-:::
-
-The three `git reset` modes confuse people because the documentation describes them in the abstract. In terms of the three trees they are trivial: all three move the branch pointer, and the mode simply decides how many of the other two trees get dragged along.
-
-| Mode                | Command                   | HEAD  | Index     | Working Tree    |
-|:--------------------|:--------------------------|:------|:----------|:----------------|
-| **Soft**            | `git reset --soft HEAD~1` | moves | untouched | untouched       |
-| **Mixed** (default) | `git reset HEAD~1`        | moves | reset     | untouched       |
-| **Hard**            | `git reset --hard HEAD~1` | moves | reset     | **overwritten** |
-
-Read the table as a spectrum of destruction. `--soft` uncommits but leaves everything staged, which is what you want when the commit was premature and you intend to reshape it. Mixed additionally unstages, leaving your edits as plain working-tree modifications. `--hard` throws the edits away entirely, and it is the only one of the three that can lose work, because the content in your working tree may never have been committed anywhere.
-
-`git revert <hash>` is the non-destructive counterpart. Rather than moving the branch pointer backwards, it computes the inverse of a commit and applies it as a *new* commit on top. History grows instead of shrinking, and no existing hash changes. The rule for choosing between them is about audience, not preference: `reset` for commits that live only on your machine, `revert` for anything you have already pushed. Rewriting shared history invalidates everyone else's hashes, the same hazard spelled out under [Interactive Rebasing](#interactive-rebasing).
-
-| Objective                     | Command                        | Context                                                   |
-|:------------------------------|:-------------------------------|:----------------------------------------------------------|
-| **Undo Last Local Commit**    | `git reset --soft HEAD~1`      | Uncommits, keeping changes staged and ready to recommit.  |
-| **Uncommit and Unstage**      | `git reset HEAD~1`             | Changes drop back to plain working-tree modifications.    |
-| **Discard Last Commit**       | `git reset --hard HEAD~1`      | Commit and its content both gone from the working tree.   |
-| **Undo a Published Commit**   | `git revert <hash>`            | Adds an inverse commit. Safe on shared branches.          |
-| **Revert Without Committing** | `git revert -n <hash>`         | Stages the inverse so you can bundle or edit it first.    |
-| **Fix the Last Commit**       | `git commit --amend`           | Replaces the tip commit; opens an editor for the message. |
-| **Amend, Keep the Message**   | `git commit --amend --no-edit` | Folds staged changes into the tip commit silently.        |
-
-#### Branches
-::: {.subheading}
-Pruning Refs
-:::
-
-Branches are cheap to make and easy to forget, so a working repository accumulates them. There are two distinct piles: local branches you created, and remote-tracking refs like `origin/feature-x` that linger in your repository after the branch was deleted on the server. `git fetch --prune` handles the second pile; only you can decide about the first.
-
-| Objective                  | Command                           | Context                                                            |
-|:---------------------------|:----------------------------------|:-------------------------------------------------------------------|
-| **Delete a Merged Branch** | `git branch -d <name>`            | Refuses if the branch holds unmerged commits. The safe default.    |
-| **Force-Delete a Branch**  | `git branch -D <name>`            | Deletes regardless. The commits survive in the reflog.             |
-| **List Merged Branches**   | `git branch --merged main`        | Already folded into `main`, so deleting them loses nothing.        |
-| **List Unmerged Branches** | `git branch --no-merged main`     | Work that would be orphaned by deletion. Read this before a purge. |
-| **Audit Tracking State**   | `git branch -vv`                  | Shows each branch's upstream; `gone` marks a deleted remote.       |
-| **Drop Stale Remote Refs** | `git fetch --prune`               | Removes `origin/*` refs for branches deleted on the server.        |
-| **Prune Without Fetching** | `git remote prune origin`         | Same cleanup, no network fetch of new objects.                     |
-| **Delete a Remote Branch** | `git push origin --delete <name>` | Removes the branch on the server itself.                           |
-
-::: {.callout-note}
-**Squash-merged branches will not show up as merged.** If your workflow ends each milestone with a squashed PR, `git branch --merged main` will *not* list the feature branch you just merged, and `git branch -d` will refuse to delete it. This is not a bug. Squashing produces a brand new commit whose content matches your branch but whose hash is not a descendant of the branch tip, so as far as the graph is concerned your branch was never merged at all. `git branch -D` is the correct tool here. Verify the work really did land (`git log main --oneline | head`) and then force the delete without guilt.
-:::
-
-#### Stashes
+### Stashing {#stashing-git-stash}
 ::: {.subheading}
 `git stash`
 :::
 
-The stash deserves a place in a cleanup section because it is the reversible alternative to everything above. When you are certain the changes are worthless, `git restore` them. When you are merely *fairly* certain, stash them instead: the tree comes out just as clean and the content is still there tomorrow. Stashes are a stack, with `stash@{0}` the most recent, and they are stored as real commit objects, which is why the reflog can sometimes rescue one you dropped.
+The stash deserves a place in a cleanup section because it is the reversible alternative to everything above. When you are certain the changes are worthless, `git restore` them. When you are merely *fairly* certain, stash them instead: the tree comes out just as clean and the content is still there tomorrow. The stash is also the standard answer when you need a clean tree to switch branches in a hurry. Stashes are a stack, with `stash@{0}` the most recent, and they are stored as real commit objects, which is why a dropped one can sometimes be rescued ([Recovery](#recovery)).
 
 | Objective                    | Command                         | Context                                                                  |
 |:-----------------------------|:--------------------------------|:-------------------------------------------------------------------------|
@@ -788,30 +1199,50 @@ The stash deserves a place in a cleanup section because it is the reversible alt
 | **Discard One**              | `git stash drop stash@{0}`      | Removes a single entry.                                                  |
 | **Discard All**              | `git stash clear`               | Empties the shelf. Recoverable only through `fsck` archaeology.          |
 
-#### The Repository Itself
+::: {.see-more}
+- [git-clean documentation](https://git-scm.com/docs/git-clean){target="_blank" rel="noopener noreferrer"}
+- [git-restore documentation](https://git-scm.com/docs/git-restore){target="_blank" rel="noopener noreferrer"}
+- [git-stash documentation](https://git-scm.com/docs/git-stash){target="_blank" rel="noopener noreferrer"}
+:::
+
+## Reverting
 ::: {.subheading}
-`git gc`
+Undoing commits: `git reset` and `git revert`
 :::
 
-This last category is about disk, not content. Every operation you perform writes loose objects into `.git/objects`, and an active repository accumulates thousands of them along with reflog entries for every pointer movement. Git runs `gc` automatically when the clutter crosses a threshold, so manual invocation is rarely necessary. It is worth knowing about mostly so you understand what the automatic version is doing to your safety net.
+Undoing a commit is a different problem from cleaning a working tree, because commits are shared knowledge. There are two strategies. You can move the branch pointer backwards so the unwanted commits are no longer on the branch (`reset`), or you can leave history alone and add a new commit that cancels the old one (`revert`). The choice between them is about audience, not taste.
 
-| Objective                    | Command                                 | Context                                                            |
-|:-----------------------------|:----------------------------------------|:-------------------------------------------------------------------|
-| **Report Disk Usage**        | `git count-objects -vH`                 | Loose object count and pack size, human readable.                  |
-| **Repack and Tidy**          | `git gc`                                | Compresses loose objects into packs; expires stale reflog entries. |
-| **Force a Full Repack**      | `git gc --aggressive --prune=now`       | Slow and thorough. Discards unreachable objects immediately.       |
-| **List Unreachable Objects** | `git fsck --unreachable`                | Exactly what `gc` would collect. A last look before pruning.       |
-| **Find a Lost Commit**       | `git fsck --unreachable \| grep commit` | Surfaces orphaned commits, including dropped stashes.              |
+### Resetting
+The three `git reset` modes confuse people because the documentation describes them in the abstract. In terms of the three trees they are trivial: all three move the branch pointer, and the mode simply decides how many of the other two trees get dragged along.
 
-::: {.callout-warning}
-**`--prune=now` destroys your safety net.** Every recovery technique in Emergency Recovery Options below depends on unreachable commits still being in the database and the reflog still remembering where pointers used to be. Pruning immediately expires both. Run it only when you are certain there is nothing left to recover, which in practice means almost never. Plain `git gc` respects the usual grace period and is the one you want.
-:::
+| Mode                | Command                   | HEAD  | Index     | Working Tree    |
+|:--------------------|:--------------------------|:------|:----------|:----------------|
+| **Soft**            | `git reset --soft HEAD~1` | moves | untouched | untouched       |
+| **Mixed** (default) | `git reset HEAD~1`        | moves | reset     | untouched       |
+| **Hard**            | `git reset --hard HEAD~1` | moves | reset     | **overwritten** |
 
-### Tutorial
-::: {.subheading}
-Reclaiming a Messy Working Directory
-:::
+Read the table as a spectrum of destruction. `--soft` uncommits but leaves everything staged, which is what you want when the commit was premature and you intend to reshape it. Mixed additionally unstages, leaving your edits as plain working-tree modifications. `--hard` throws the edits away entirely, and it is the only one of the three that can lose work, because the content in your working tree may never have been committed anywhere.
 
+`HEAD~1` is one commit back along the first-parent chain; `HEAD~3` is three. Any commit name works as the target: a hash, a tag, `origin/main` ("make my branch match the remote"), or a reflog entry such as `HEAD@{2}` ([Recovery](#recovery)).
+
+### Reverting a Commit
+`git revert <hash>` is the non-destructive counterpart. Rather than moving the branch pointer backwards, it computes the inverse of a commit and applies it as a *new* commit on top. History grows instead of shrinking, and no existing hash changes. This is the rule: `reset` for commits that live only on your machine, `revert` for anything you have already pushed. Rewriting shared history invalidates everyone else's copies, the hazard described under [Rebasing](#rebasing).
+
+Reverting a merge commit needs one extra piece of information. A merge has two parents, so "the inverse of this commit" is ambiguous until you say which parent's line to keep: `git revert -m 1 <merge>` undoes everything the merge brought in from the second parent, keeping the mainline.
+
+| Objective                     | Command                        | Context                                                   |
+|:------------------------------|:-------------------------------|:----------------------------------------------------------|
+| **Undo Last Local Commit**    | `git reset --soft HEAD~1`      | Uncommits, keeping changes staged and ready to recommit.  |
+| **Uncommit and Unstage**      | `git reset HEAD~1`             | Changes drop back to plain working-tree modifications.    |
+| **Discard Last Commit**       | `git reset --hard HEAD~1`      | Commit and its content both gone from the working tree.   |
+| **Match the Remote**          | `git reset --hard origin/main` | Throws away local commits and edits on this branch.       |
+| **Undo a Published Commit**   | `git revert <hash>`            | Adds an inverse commit. Safe on shared branches.          |
+| **Revert Without Committing** | `git revert -n <hash>`         | Stages the inverse so you can bundle or edit it first.    |
+| **Revert a Merge**            | `git revert -m 1 <merge_hash>` | Undoes the merged-in side, keeping parent 1's history.    |
+
+To change the tip commit rather than remove it, use [`--amend`](#amending).
+
+### Gallery: Reclaiming a Messy Working Directory
 An experiment went sideways. There are edits scattered across a handful of tracked files, some scratch files you created and never added, a `_site/` directory full of build output, and two local commits that turned out to be a dead end. You want a clean tree, and you want to be sure that nothing worth keeping goes down the drain with the rest.
 
 The order below matters more than any individual command. **Survey, preserve, then destroy.** Every step that deletes something comes after a step that showed you what would be deleted, because half of these operations have no undo.
@@ -822,7 +1253,7 @@ The order below matters more than any individual command. **Survey, preserve, th
    git stash list
    ```
 
-   The short format uses two columns. The left column is the index, the right is the working tree, so `M ` means staged, ` M` means modified but unstaged, `MM` means both, and `??` means Git has never seen this file. Those `??` entries are the ones `git clean` will take. Checking `git stash list` first is a habit worth having, because it is easy to forget you shelved something last week and then bury it under a new stash.
+   The `??` entries in the [short status](#staging) are the ones `git clean` will take. Checking `git stash list` first is a habit worth having, because it is easy to forget you shelved something last week and then bury it under a new stash.
 
 2. **Preview the untracked sweep.** Never run `git clean` without looking first:
    ```bash
@@ -868,17 +1299,6 @@ The order below matters more than any individual command. **Survey, preserve, th
 
    `git status` should report a clean working tree with nothing to commit, and the log should show your branch tip where you expect it.
 
-#### If You Cleaned Too Much
-For anything that was ever committed, relax: `git reflog` will show you where your branch pointer used to be, and `git reset --hard HEAD@{n}` puts it back. That recovery is worked through in full in Emergency Recovery Options below. A stash you dropped by accident is also usually salvageable, since stashes are commit objects like any other:
-
-```bash
-git fsck --unreachable | grep commit
-```
-
-Inspect the candidates with `git show <hash>` until you find yours, then `git stash apply <hash>`.
-
-Files removed by `git clean` are the exception, and it is worth being blunt about it: they were never in the object database, no blob was ever written for them, and no amount of reflog spelunking will bring them back. Your editor's local history or a Time Machine backup are the only remaining options. That asymmetry is the entire reason step 2 exists.
-
 #### The Clean Slate
 Once you know exactly what you want and the surveying is second nature, the whole routine collapses into three lines:
 
@@ -890,43 +1310,175 @@ git clean -fdx                        # everything untracked and ignored, gone
 
 The stash on the first line is what makes the other two comfortable to run. Delete it later with `git stash drop` once you are confident, or leave it; a forgotten stash costs a few kilobytes and nothing else.
 
-## Emergency Recovery Options
-::: {.subheading}
-The Safety Net (`git reflog`)
+::: {.see-more}
+- [git-reset documentation](https://git-scm.com/docs/git-reset){target="_blank" rel="noopener noreferrer"}
+- [git-revert documentation](https://git-scm.com/docs/git-revert){target="_blank" rel="noopener noreferrer"}
+- [Pro Git, 7.7: Reset Demystified](https://git-scm.com/book/en/v2/Git-Tools-Reset-Demystified){target="_blank" rel="noopener noreferrer"}
 :::
 
-Take a deep breath. Everything is going to be okay. Git almost never deletes anything that has been committed. Even when you rewrite history, delete a branch, or perform a destructive rebase, the old commits remain dangling in your database for a grace period (typically 30 to 90 days). The **Reference Log** (`reflog`) records every single movement of the `HEAD` pointer on your local machine.
-
-### Reference & Commands
-| Objective                      | Command                         | Context                                                                                              |
-|:-------------------------------|:--------------------------------|:-----------------------------------------------------------------------------------------------------|
-| **View Local Pointer History** | `git reflog`                    | Chronological list of every action that shifted your local HEAD pointer.                             |
-| **Restore a Specific State**   | `git reset --hard HEAD@{index}` | Destructively forces working directory, staging area, and branch pointer to a specific reflog state. |
-| **Undo Last Local Commit**     | `git reset --soft HEAD~1`       | Uncommits the last change, preserving your modifications safely in your staging area.                |
-| **Wipe Untracked Files**       | `git clean -fd`                 | Forcefully removes untracked files (`-f`) and directories (`-d`) from the workspace.                 |
-
-### Tutorial
+## Recovery
 ::: {.subheading}
-Recovering from a Destructive Rebase
+The safety net: `git reflog`
 :::
 
-If you run a rebase that goes completely wrong, corrupts your code, or deletes crucial commits, you can use the reflog to time-travel back to the moment before the rebase started.
+Take a deep breath. Everything is going to be okay. Git almost never deletes anything that has been committed. When a reset, rebase, amend, or branch deletion moves a ref off a commit, the commit object stays in the database; it has merely become *unreachable*, with no ref pointing at it. What you need is its address, and Git has been writing those down.
 
-1. **Query the local reference log:**
+The **reflog** is Git's private journal of everywhere `HEAD` and each branch tip have pointed, recorded every time they moved. It is purely local and never pushed. Because it remembers the hash a ref held *before* your destructive command, it gives you the address of the "lost" commit so you can point a branch back at it. Reflog entries expire on a schedule (by default 90 days, or 30 for entries no longer reachable from any branch), and only after that can [garbage collection](#housekeeping) actually delete the objects. In practice you have weeks.
+
+Reflog entries are named `ref@{n}`: `HEAD@{0}` is where `HEAD` is now, `HEAD@{1}` is where it was one move ago. Every branch has its own reflog too (`main@{1}`), and time-based forms like `main@{yesterday}` or `HEAD@{2.hours.ago}` work as well. Separately, risky commands (reset, rebase, merge) leave `ORIG_HEAD` pointing at where the branch was before they ran, which is the quickest undo when you notice the mistake immediately.
+
+| Objective                     | Command                         | Purpose / Context                                                                     |
+|:------------------------------|:--------------------------------|:--------------------------------------------------------------------------------------|
+| **View HEAD Movements**       | `git reflog`                    | Lists recent positions of `HEAD` with their hashes and the action that moved them.    |
+| **View a Branch's Movements** | `git reflog show <branch>`      | The same journal for one branch.                                                      |
+| **Inspect a Lost Commit**     | `git show HEAD@{2}`             | Shows the commit `HEAD` pointed to two moves ago.                                     |
+| **Undo the Last Risky Command** | `git reset --hard ORIG_HEAD`  | Reverses a reset, rebase, or merge you just ran.                                      |
+| **Recover to a Prior State**  | `git reset --hard HEAD@{n}`     | Moves your branch back to where it was `n` moves ago.                                 |
+| **Rescue an Orphaned Commit** | `git branch rescue <lost_hash>` | Anchors a new branch to a commit found in the reflog, making it reachable again.      |
+
+### Gallery: Recovering from a Destructive Rebase
+A rebase went badly wrong: the conflict resolutions were mistakes, or commits went missing. You can use the reflog to return to the moment before the rebase started.
+
+1. **Query the reference log:**
    ```bash
    git reflog
    ```
-2. **Analyze the output log** from top to bottom (most recent actions are at the top):
+2. **Read the output** from the top down (most recent actions first):
    ```text
-   7a8b9c0 HEAD@{0}: rebase (continue): Finished rebase onto origin/main
-   3d4e5f6 HEAD@{1}: rebase (step): Applied commit "Fixed typo"
+   7a8b9c0 HEAD@{0}: rebase (finish): returning to refs/heads/feature
+   7a8b9c0 HEAD@{1}: rebase (pick): Fixed typo
    1a2b3c4 HEAD@{2}: rebase (start): checkout origin/main
    987f65e HEAD@{3}: commit: Ready for production architecture
    ```
-3. **Locate the entry** right before the rebase mechanics began. In this case, `HEAD@{3}` represents your pristine local state before the rebase started.
-4. **Hard-reset your branch** back to that safe coordinate:
+3. **Locate the entry** just before the rebase began. Here `HEAD@{3}` is your branch as it stood before `rebase (start)`.
+4. **Reset your branch** to that state, first inspecting it if you are unsure:
    ```bash
+   git log --oneline -5 HEAD@{3}
    git reset --hard HEAD@{3}
    ```
 
-Your working directory and commit history are now restored exactly as they existed before the operation.
+Your branch and working tree are now exactly as they were before the rebase. If you would rather keep the rebased result *and* the original, `git branch before-rebase HEAD@{3}` anchors the old version under a new name instead.
+
+### If You Cleaned Too Much
+For anything that was ever committed, relax: the reflog shows where your branch pointer used to be, and `git reset --hard HEAD@{n}` puts it back, exactly as above.
+
+A stash you dropped by accident is also usually salvageable. Stashes are commit objects, but a dropped stash is no longer in any reflog, so you have to search the database for unreachable commits directly:
+
+```bash
+git fsck --unreachable | grep commit
+```
+
+Inspect the candidates with `git show <hash>` until you find yours, then `git stash apply <hash>`.
+
+Files removed by `git clean`, and edits discarded by `git restore` or `reset --hard`, are the exception, and it is worth being blunt about it: they were never in the object database, no blob was ever written for them, and no amount of reflog spelunking will bring them back. Your editor's local history or a Time Machine backup are the only remaining options. That asymmetry is the entire reason the dry run in [Reclaiming a Messy Working Directory](#gallery-reclaiming-a-messy-working-directory) exists. (One partial exception: if a file was ever *staged*, a blob was written, and `git fsck --lost-found` may turn it up.)
+
+::: {.see-more}
+- [git-reflog documentation](https://git-scm.com/docs/git-reflog){target="_blank" rel="noopener noreferrer"}
+- [Pro Git, 10.7: Maintenance and Data Recovery](https://git-scm.com/book/en/v2/Git-Internals-Maintenance-and-Data-Recovery){target="_blank" rel="noopener noreferrer"}
+:::
+
+## Submodules
+::: {.subheading}
+Pointers to other repositories
+:::
+
+Sometimes a project depends on another project's source and needs a *specific version* of it: a vendored library, a shared theme, firmware for a companion chip. Copying the code in loses its history and makes updating painful. A **submodule** instead embeds a fully independent Git repository in a subdirectory of a parent repository (the **superproject**).
+
+The key fact is what the superproject records. It does not track the submodule's files. It tracks exactly two things:
+
+1. The **submodule path** and its source URL, recorded in a committed `.gitmodules` file.
+2. A **gitlink**: a tree entry, in the superproject's tree, holding the hash of one specific commit in the submodule repository.
+
+The gitlink is the same idea as everything else in the object model, a hash pointing at content, except that the content lives in another repository. Updating the submodule therefore means two commits: one in the submodule, and one in the superproject that moves the gitlink to the new hash. And because the superproject pins a commit rather than a branch, a freshly updated submodule is checked out as a [detached HEAD](#refs-and-head), which surprises everyone the first time.
+
+| Objective                          | Command                                   | Scope                                                                                        |
+|:-----------------------------------|:------------------------------------------|:---------------------------------------------------------------------------------------------|
+| **Add a Submodule**                | `git submodule add <url> <path>`          | Clones into `<path>`, records it in `.gitmodules`, and stages the gitlink.                   |
+| **Clone Parent with Submodules**   | `git clone --recurse-submodules <url>`    | Clones the superproject and checks out every submodule at its pinned commit.                 |
+| **Initialize Existing Submodules** | `git submodule update --init --recursive` | Fetches and checks out submodules if you cloned without the recursive flag.                  |
+| **Check Submodule Status**         | `git submodule status`                    | Pinned hash per submodule; a leading `-` means uninitialized, `+` means it has drifted.     |
+| **Pull Submodule Changes**         | `git submodule update --remote --merge`   | Fetches the newest commit of the branch named in `.gitmodules` and merges it in.             |
+| **Recurse by Default**             | `git config submodule.recurse true`       | Makes `pull`, `switch`, and friends update submodules automatically.                         |
+
+### Gallery: Out-of-Sync Submodules
+A collaborator updates a submodule pointer and pushes. You pull, and your working tree now looks dirty even though you changed nothing.
+
+1. **Pull the latest parent commits:**
+   ```bash
+   git pull origin main
+   ```
+2. **Notice the drift.** `git status` shows the submodule directory as modified ("new commits"). The pull moved the gitlink in the superproject's tree, but the files inside the submodule directory are still at the old commit.
+3. **Synchronize the submodule** to the commit the superproject now expects:
+   ```bash
+   git submodule update --init --recursive
+   ```
+4. **Making edits inside a submodule.** If you need to change the submodule's own code:
+   - Change into it and leave detached HEAD by switching to a real branch:
+     ```bash
+     cd path/to/submodule
+     git switch main
+     ```
+   - Stage, commit, and push your changes *within* the submodule repository first.
+   - Return to the superproject and commit the moved gitlink, so the superproject points at your new work:
+     ```bash
+     cd ..
+     git add path/to/submodule
+     git commit -m "chore(deps): bump submodule"
+     ```
+
+   Push the submodule before the superproject. Otherwise the superproject's gitlink names a commit that exists only on your machine, and everyone else's `submodule update` fails.
+
+::: {.see-more}
+- [Pro Git, 7.11: Submodules](https://git-scm.com/book/en/v2/Git-Tools-Submodules){target="_blank" rel="noopener noreferrer"}
+- [git-submodule documentation](https://git-scm.com/docs/git-submodule){target="_blank" rel="noopener noreferrer"}
+:::
+
+## Housekeeping
+::: {.subheading}
+`git gc` and the object database
+:::
+
+This last category is about disk, not content. Every operation writes loose objects into `.git/objects`, one compressed file per object, and an active repository accumulates thousands of them along with reflog entries for every pointer movement. Garbage collection packs loose objects into packfiles (this is where the delta compression mentioned in [Content-Addressable Storage](#content-addressable-storage) happens), expires old reflog entries, and deletes unreachable objects old enough to be past their grace period. Git runs `gc --auto` itself when the clutter crosses a threshold, so manual invocation is rarely necessary. It is worth knowing about mostly so you understand what the automatic version is doing to your safety net.
+
+| Objective                    | Command                                 | Context                                                            |
+|:-----------------------------|:----------------------------------------|:-------------------------------------------------------------------|
+| **Report Disk Usage**        | `git count-objects -vH`                 | Loose object count and pack size, human readable.                  |
+| **Repack and Tidy**          | `git gc`                                | Compresses loose objects into packs; expires stale reflog entries. |
+| **Force a Full Repack**      | `git gc --aggressive --prune=now`       | Slow and thorough. Discards unreachable objects immediately.       |
+| **List Unreachable Objects** | `git fsck --unreachable`                | Exactly what `gc` would collect. A last look before pruning.       |
+| **Find a Lost Commit**       | `git fsck --unreachable \| grep commit` | Surfaces orphaned commits, including dropped stashes.              |
+| **Schedule Maintenance**     | `git maintenance start`                 | Registers the repository for background prefetch and repacking.    |
+
+::: {.callout-warning}
+**`--prune=now` destroys your safety net.** Every technique in [Recovery](#recovery) depends on unreachable commits still being in the database and the reflog still remembering where pointers used to be. Pruning immediately expires both. Run it only when you are certain there is nothing left to recover, which in practice means almost never. Plain `git gc` respects the usual grace period and is the one you want.
+:::
+
+::: {.see-more}
+- [git-gc documentation](https://git-scm.com/docs/git-gc){target="_blank" rel="noopener noreferrer"}
+- [git-maintenance documentation](https://git-scm.com/docs/git-maintenance){target="_blank" rel="noopener noreferrer"}
+:::
+
+## Where to Go Next
+[Pro Git](https://git-scm.com/book/en/v2){target="_blank" rel="noopener noreferrer"} by Scott Chacon and Ben Straub is free online and is the book to read next. Its first three chapters cover the same ground as this one at a gentler pace; Chapter 7 (Git Tools) and Chapter 10 (Git Internals) are where it goes deeper than this chapter does.
+
+### Documentation
+- Every command's manual is available locally: `git help <command>` opens it, and `git <command> -h` prints a one-screen summary.
+- `git help -g` lists the concept guides, which are less well known than the command pages and often more useful. [gitrevisions](https://git-scm.com/docs/gitrevisions){target="_blank" rel="noopener noreferrer"} (every way to name a commit or range), [gitglossary](https://git-scm.com/docs/gitglossary){target="_blank" rel="noopener noreferrer"}, and [gitworkflows](https://git-scm.com/docs/gitworkflows){target="_blank" rel="noopener noreferrer"} are worth reading once each.
+- The [git-scm.com reference](https://git-scm.com/docs){target="_blank" rel="noopener noreferrer"} is the same material, searchable.
+
+### Tooling
+- **`tig`** and **`lazygit`** are terminal interfaces for browsing history, staging hunks, and running interactive rebases. They make the graph visible, which is most of what makes Git understandable.
+- **`delta`** replaces Git's diff pager with syntax-highlighted, side-by-side output. Configure it once as `core.pager` and every `diff`, `log -p`, and `show` benefits.
+- **Configuration worth setting early:** `commit.verbose true`, `merge.conflictStyle zdiff3`, `pull.rebase true`, `fetch.prune true`, `push.autoSetupRemote true`, and `rebase.autoSquash true`. Each is explained in the section that introduced it.
+
+### Practice
+- [Learn Git Branching](https://learngitbranching.js.org/){target="_blank" rel="noopener noreferrer"} is an interactive visualizer that draws the commit graph as you type commands. It is the fastest way to build intuition for rebase, cherry-pick, and detached HEAD.
+- Build a commit by hand. In an empty repository, use `git hash-object -w`, `git update-index --add --cacheinfo`, `git write-tree`, `git commit-tree`, and `git update-ref` to create a commit without ever running `git add` or `git commit`. It takes twenty minutes and makes [Anatomy of a Repository](#anatomy-of-a-repository) permanent. Pro Git's Chapter 10 walks through it.
+- Break things on purpose in a scratch clone: rebase badly, `reset --hard` away a commit, drop a stash, then recover each one with the tools in [Recovery](#recovery). Confidence with Git comes mostly from knowing that you can get back.
+
+## Further Reading
+- Chacon, S., & Straub, B. (2014). *Pro Git* (2nd ed.). Apress. [git-scm.com/book](https://git-scm.com/book/en/v2){target="_blank" rel="noopener noreferrer"}. (Free online; the standard reference).
+- Ponuthorai, P. K., & Loeliger, J. (2022). *Version Control with Git* (3rd ed.). O'Reilly.
+- Torvalds, L. (2007). *Tech Talk: Linus Torvalds on Git*. Google. (The design rationale, and the opinions, from the source).
+- Chacon, S., & Straub, B. "A Short History of Git." In *Pro Git*, section 1.2. [git-scm.com](https://git-scm.com/book/en/v2/Getting-Started-A-Short-History-of-Git){target="_blank" rel="noopener noreferrer"}.
+- *Git Reference Documentation*. [git-scm.com/docs](https://git-scm.com/docs){target="_blank" rel="noopener noreferrer"}.

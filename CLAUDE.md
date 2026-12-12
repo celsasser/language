@@ -69,8 +69,8 @@ History (Stoics, Boole, Frege, Sheffer, Post, Shannon, McCulloch and Pitts, Cook
 #### `ecosystem.qmd` — The Ecosystem (~27 lines) — **skeleton**
 **Subtitle:** "A community of concepts and objects interacting with one another and with their environment." Currently just a framing essay ("A Language Is Not an Island", "The Support Crew", "What Lives Here"). This section is where non-language tooling lives.
 
-#### `git.qmd` — Git Reference Manual (~440 lines)
-**Subtitle:** "Advanced Workflow Tutorial & Cheat Sheet." Assumes basic Git and targets the harder workflows. Repository anatomy (the three trees, content-addressable storage); search and investigation (history, tracing, regression hunting with `bisect`, recovering lost work); managing diverged branches; interactive rebasing; submodules; emergency recovery. Most sections follow a Concept → Reference & Commands → Tutorial pattern.
+#### `git.qmd` — Git (~1,485 lines)
+**Subtitle:** "A content-addressable filesystem with version control on top." Restructured 2026-12-12 into a progressive chapter, simple to complex. Overview (history table from SCCS to SHA-256, the problem with centralized VCS, Git's design decisions); anatomy (three trees, content-addressable storage, object types, `cat-file`, refs and HEAD); committing (staging, `.gitignore`, writing the message, amending); branching (branches as pointers, `switch` vs. `checkout`, deleting, tags); merging (merge base, fast-forward, three-way, resolving conflicts, rebasing, interactive rebasing, squashing, merge or rebase); remotes (tracking branches, fetch/pull/push, `--force-with-lease`, pruning); investigation (`log`, `git grep`, pickaxe and blame, `bisect`); cleaning (`clean`, `restore`, `stash`); reverting (`reset` modes, `revert`); recovery (reflog, `ORIG_HEAD`, `fsck`); submodules; housekeeping (`gc`); where to go next. Walkthroughs are `#### Gallery:` subsections.
 
 ### Briefs
 
